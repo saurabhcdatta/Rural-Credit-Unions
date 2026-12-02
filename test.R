@@ -1,11 +1,12 @@
-## ---- which credit unions does the fill add in the latest quarter? -----------------
-raw0 <- readRDS(file.path(DATA_DIR, "_cr_panel.rds"))          # the panel before any fixes
-raw0 <- as.data.table(raw0)[, qidx := as.integer(year) * 4L + as.integer(quarter)]
-QZ0  <- max(cr$qidx)
-blank_now <- raw0[qidx == QZ0 & (is.na(county_code) | county_code == 0), cu_number]
-cat("Credit unions with county_code 0/blank in", QZ0, ":", length(blank_now), "\n")   ## LOOK
-cr[qidx == QZ0 & cu_number %in% blank_now,
-   .(cu_number, state_code, fips, cu_type, rural, assets_m = round(assets_tot / 1e6, 1))][order(-rural)]   ## LOOK
-## how long have they been blank? (a recent run of zeros = filing issue; years of zeros = real data gap)
-raw0[cu_number %in% blank_now, .(first_blank = min(qidx[county_code %in% 0 | is.na(county_code)]),
-                                 last_good   = max(qidx[!(county_code %in% 0) & !is.na(county_code)])), by = cu_number]   ## LOOK
+## ---- why 474, not 463? -----------------------------------------------------------
+QZ0 <- max(cr$qidx)
+cr[qidx == QZ0 & rural == 1L, .N, by = cu_type]                                      ## LOOK -- any type 3?
+cr[qidx == QZ0, .(rural = sum(rural == 1L), rural_2024 = sum(rural_2024 == 1L, na.rm = TRUE),
+                  rural_2013 = sum(rural_2013 == 1L, na.rm = TRUE))]                  ## LOOK -- which flag gives 463?
+cr[qidx == QZ0 & rural == 1L, .N, by = .(territory = substr(fips, 1, 2) %in% c("66", "78", "60", "69", "72"))]   ## LOOK
+ref <- file.path(ROOT, "data", "reference", "legacy_rural_cus_2026Q1.csv")
+if (file.exists(ref)) {
+  old <- fread(ref)$cu_number
+  extra <- setdiff(cr[qidx == QZ0 & rural == 1L, cu_number], old)
+  cr[qidx == QZ0 & cu_number %in% extra, .(cu_number, state_code, fips, cu_type, rural_2024, rural_2013, assets_m = round(assets_tot / 1e6, 1))] |> print()   ## LOOK -- the extra 11
+} else cat("No reference list at", ref, "-- the first three tables will do\n")
