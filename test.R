@@ -10,3 +10,6 @@ if (file.exists(ref)) {
   extra <- setdiff(cr[qidx == QZ0 & rural == 1L, cu_number], old)
   cr[qidx == QZ0 & cu_number %in% extra, .(cu_number, state_code, fips, cu_type, rural_2024, rural_2013, assets_m = round(assets_tot / 1e6, 1))] |> print()   ## LOOK -- the extra 11
 } else cat("No reference list at", ref, "-- the first three tables will do\n")
+
+starts %>% select(cu_number, fips, entry_year, still_open, X, Y) %>% print()                        ## LOOK
+spell %>% filter(new_charter, rural_first == 1L) %>% select(cu_number, state, fips_first, first_q, exited, last_q) %>% print()   ## LOOK
