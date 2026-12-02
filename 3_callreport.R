@@ -47,6 +47,16 @@ cr[, qidx := as.integer(year) * 4L + as.integer(quarter)]
 setorder(cr, cu_number, qidx)
 cr[, .(cus = uniqueN(cu_number), quarters = uniqueN(qidx), rows = .N)]   ## LOOK
 
+## county_code 0 (or state_code 0) is a BLANK, not a county. About 100 credit unions
+## carry 0 for 2020Q2-2021Q1 only (e.g. cu_number 167: 5, 0, 0, 0, 0, 5), which gave
+## them no rural flag and dropped them for a year. Fill each blank from the same
+## credit union's nearest quarter (rows are already sorted by cu_number, qidx).
+cat("Rows with county_code 0 or blank (before filling):", cr[is.na(county_code) | county_code == 0, .N], "\n")   ## LOOK -- about 400
+cr[, county_code := as.numeric(county_code)][county_code == 0, county_code := NA]
+cr[, state_code  := as.numeric(state_code)][state_code == 0, state_code := NA]
+cr[, county_code := nafill(nafill(county_code, "locf"), "nocb"), by = cu_number]
+cr[, state_code  := nafill(nafill(state_code,  "locf"), "nocb"), by = cu_number]
+cat("Rows still without a county after filling:", cr[is.na(county_code), .N], "\n")                             ## LOOK -- about 0
 cr[, fips := sprintf("%02d%03d", as.integer(state_code), as.integer(county_code))]
 cr[, .N, by = .(bad = substr(fips, 3, 5) == "000")]       ## LOOK -- missing county codes
 
@@ -78,7 +88,11 @@ fwrite(cr[is.na(rural), .(cu_number, year, quarter, fips, state, city, assets_to
 cr <- cr[!is.na(rural)]
 
 ## ---- 3.6 sample filters -----------------------------------------------------
-cr <- cr[year >= 2010 & assets_tot >= 1e6]
+## The universe is defined in universe.R and NOWHERE ELSE. Charter types 1-2,
+## no asset floor; est_sample (>= $1m) is the regression flag.
+source(file.path(CODE_DIR, "universe.R"))
+cr <- apply_universe(cr)
+table(cr[, as.integer(as.character(cu_type))], useNA = "ifany")   ## LOOK -- 1 and 2 only
 
 ## Mergers: acquirers post mechanical growth spikes. Flag the acquisition
 ## quarter and the four that follow.
