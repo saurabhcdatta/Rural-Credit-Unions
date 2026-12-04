@@ -180,17 +180,18 @@ over_time <- bind_rows(lapply(pts, function(q) {
 print(over_time %>% arrange(area, quarter), n = Inf)                                 ## LOOK -- spreading, or shrinking to specialists?
 
 ## starters and stoppers among credit unions present at both ends
-first_q <- min(pts[pts >= AG_START + 8L])           # first point with a full 9-quarter look-back
+q_start <- min(pts[pts >= AG_START + 8L])           # first point with a full 9-quarter look-back
+## (named q_start, not first_q: cr already has a COLUMN called first_q, and dplyr would use the column)
 both <- inner_join(
-  d %>% filter(qidx == first_q) %>% left_join(lends_flag(first_q), by = "cu_number") %>% transmute(cu_number, area, then = lends %in% TRUE),
+  d %>% filter(qidx == q_start) %>% left_join(lends_flag(q_start), by = "cu_number") %>% transmute(cu_number, area, then = lends %in% TRUE),
   d %>% filter(qidx == QZ)      %>% left_join(lends_flag(QZ),      by = "cu_number") %>% transmute(cu_number, now = lends %in% TRUE),
   by = "cu_number")
 both %>% group_by(area) %>%
   summarise(present_both = n(), lent_both = sum(then & now), started = sum(!then & now),
             stopped = sum(then & !now), .groups = "drop") %>%
-  mutate(period = paste(q_lab(first_q), "to", q_lab(QZ))) %>% print()                ## LOOK
+  mutate(period = paste(q_lab(q_start), "to", q_lab(QZ))) %>% print()                ## LOOK
 ## credit unions that lent to farms and then LEFT altogether (merged or closed)
-d %>% filter(qidx == first_q) %>% left_join(lends_flag(first_q), by = "cu_number") %>%
+d %>% filter(qidx == q_start) %>% left_join(lends_flag(q_start), by = "cu_number") %>%
   filter(lends %in% TRUE, !cu_number %in% d$cu_number[d$qidx == QZ]) %>%
   count(area, name = "farm_lenders_gone_since") %>% print()                           ## LOOK
 
@@ -213,15 +214,17 @@ if (exists("typ") && "farming" %in% names(typ)) {
 
 ## ---- 7.7  RISK: farm loans vs the whole loan book (2022 on) ---------------------------
 ## delinquency = 60+ days, share of balances; charge-offs = year-to-date at Q4 / Q4 balance
-dq_tot_col <- intersect(c("dq_tot", "dq_total", "dq_loans_tot"), names(d))[1]
+## cr has dq_rate (delinquency as a share of loans) but no dollar field, so the whole-book
+## rate is dq_rate weighted by total loans, for the SAME farm-lending credit unions
+cat("Median dq_rate:", median(d$dq_rate, na.rm = TRUE), "(about 0.5 = percent; about 0.005 = fraction)\n")   ## LOOK
+DQ_SCALE <- if (median(d$dq_rate, na.rm = TRUE) < 0.1) 100 else 1
 risk <- d %>% filter(qidx >= DQ_START, (qidx - 1L) %% 4L == 3L | qidx == QZ, ag_total > 0) %>%
   group_by(yr, area) %>%
   summarise(farm_dq_pct     = round(100 * sum(ag_dq60, na.rm = TRUE) / sum(ag_total), 2),
             farm_chgoff_pct = round(100 * sum(ag_chgoff_ytd, na.rm = TRUE) / sum(ag_total), 2),
-            whole_book_dq_pct = if (!is.na(dq_tot_col)) round(100 * sum(as.numeric(.data[[dq_tot_col]]), na.rm = TRUE) / sum(lns_tot, na.rm = TRUE), 2) else NA_real_,
+            whole_book_dq_pct = round(DQ_SCALE * sum(dq_rate * lns_tot, na.rm = TRUE) / sum(lns_tot[!is.na(dq_rate)], na.rm = TRUE), 2),
             .groups = "drop")
 print(risk, n = Inf)                                                                 ## LOOK -- riskier than the rest of the book?
-if (is.na(dq_tot_col)) cat("No total-delinquency dollar field found; whole-book column left blank. Send me names(cr) lines with 'dq'.\n")
 ## (the latest-quarter charge-off is year-to-date, so it covers part of the year only)
 
 ## ---- 7.8  DOES IT MATTER: farm-focused rural CUs vs similar rural CUs -----------------
