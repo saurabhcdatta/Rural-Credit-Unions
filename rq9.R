@@ -102,8 +102,11 @@ zip_col <- intersect(c("zip5", "zip", "zip_code", "physicaladdresspostalcode"), 
 zip_col <- names(off_all)[tolower(names(off_all)) == zip_col][1]
 cat("ZIP column in the office data:", zip_col, "\n")                                      ## LOOK -- must not be NA
 cenco_m <- cenco[, .(fips, c_lon = lon, c_lat = lat)]
+off_all[qidx %in% c(Q0, QZ), .(rows = .N, site_ids = uniqueN(site_id), cu_site = uniqueN(paste(cu_number, site_id))), by = qidx] |> print()   ## LOOK -- cu_site should equal rows
 for (this_q in c(Q0, QZ)) {   # not "q": the office table has a column called q, which data.table would use instead
-  off <- unique(off_all[qidx == this_q, .(site_id, fips, zip_raw = as.character(get(zip_col)))], by = "site_id")
+  ## site_id is NOT unique on its own in recent quarters (17,054 ids for 22,233 offices in 2026Q1),
+  ## so an office = credit union + site_id. De-duplicating on site_id alone dropped ~5,000 offices.
+  off <- unique(off_all[qidx == this_q, .(cu_number, site_id, fips, zip_raw = as.character(get(zip_col)))], by = c("cu_number", "site_id"))
   off[, zip5 := substr(gsub("[^0-9]", "", zip_raw), 1, 5)]
   off[nchar(zip5) %in% 3:4, zip5 := formatC(as.integer(zip5), width = 5, flag = "0")]    # leading zeros lost as numbers
   off <- merge(off, zcta, by = "zip5", all.x = TRUE)                                        # ZIP centroid
@@ -185,8 +188,8 @@ if (length(sod_files) == 0L) {
                zip5 = sprintf("%05d", as.integer(zipbr)))]
     s[is.na(lon) | lon == 0, c("lon", "lat") := zcta[.SD, on = "zip5", .(x.lon, x.lat)]]
     s <- s[!is.na(lon) & lon != 0]
-    q <- if (yr <= 2013L) Q0 else QZ                                   # match to the nearer credit-union date
-    cu <- unique(off_all[qidx == q, .(site_id, zip5, fips)], by = "site_id")
+    this_q <- if (yr <= 2013L) Q0 else QZ                                   # match to the nearer credit-union date
+    cu <- unique(off_all[qidx == this_q, .(site_id, zip5, fips)], by = "site_id")
     cu[zcta, on = "zip5", `:=`(lon = i.lon, lat = i.lat)]
     cu[is.na(lon), c("lon", "lat") := cenco[.SD, on = "fips", .(x.lon, x.lat)]]
     any_sf <- st_as_sf(rbind(cu[!is.na(lon), .(lon, lat)], s[, .(lon, lat)]), coords = c("lon", "lat"), crs = 4326)
@@ -251,6 +254,9 @@ drift[footprint %like% "Mixed",
 site_life <- off_all[, .(first_q = min(qidx), last_q = max(qidx),
                          cu_first = cu_number[which.min(qidx)], cu_last = cu_number[which.max(qidx)],
                          rural = rural[which.max(qidx)]), by = site_id]
+## CAUTION: site_id is reused across credit unions in recent files, so these opening/closing
+## counts are NOT reliable (the consistency check below does not add up). Use (a) and the
+## net office counts instead; do not put this table on a slide.
 opened <- site_life[first_q > Q0, .(cu_number = cu_first, rural)]
 closed <- site_life[last_q  < QZ & last_q >= Q0, .(cu_number = cu_last, rural)]
 oc <- rbind(opened[, .(cu_number, rural, event = "opened")], closed[, .(cu_number, rural, event = "closed")])
