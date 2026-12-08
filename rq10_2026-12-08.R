@@ -112,32 +112,30 @@ if (all(c("rural_2013", "rural_2024") %in% names(cr))) {
 ## Known breaks from the study (5300 schedule changes, data sources). Coverage years from 10.2
 ## are merged in where the field was checked; edit `ready` if 10.2/10.3 show otherwise.
 ready <- data.table(
-  series = c("Number of credit unions (charters)", "Assets, members, loans, shares", "Net worth, ROA",
-             "Business lending (MBL / commercial)", "Business-loan delinquency", "First mortgages",
+  series = c("Number of credit unions (charters)", "Assets, members, loans, shares", "Net worth, ROA, delinquency",
+             "Business lending (cap measure, MBL part 723)", "Business lending, total and delinquency", "First mortgages",
              "Farm (agricultural) loans", "Farm-loan delinquency", "Risk-based / PCA net worth",
              "Offices (headquarters and branches)", "Year opened (new charters)", "Rural definition (county codes)"),
-  field = c(NA, "assets_tot", "networth_tot", "lns_mbl_part723", "dq_comm", "lns_re_1_tot", NA, NA, "pcanetworth",
+  field = c(NA, "assets_tot", "networth_tot", "lns_mbl_part723", "lns_comm", "lns_re_1_tot", NA, NA, "pcanetworth",
             NA, "year_opened_CU030", NA),
-  study_from = c(2010L, 2010L, 2010L, 2010L, 2010L, 2010L, 2017L, 2022L, 2014L, 2010L, 2010L, 2013L),
-  consistent_from = c(2010L, 2010L, 2010L, 2018L, 2019L, 2022L, 2017L, 2022L, 2014L, 2013L, 2010L, NA),
-  consistent_to = c(NA, NA, NA, NA, NA, NA, NA, NA, 2021L, NA, NA, NA),
-  break_note = c("None; study universe starts 2010 by design",
-                 "None",
-                 "None",
-                 "lns_mbl ends 2017Q2, lns_comm from 2018; lns_mbl_part723 runs throughout (use for the cap)",
-                 "dq_mbl ends 2018, dq_comm from 2019",
-                 "lns_re_1_tot ends 2021; 2022+ split into commercial/non-commercial (level drop ~9%)",
+  consistent_from = c(2000L, 2000L, 2000L, 2004L, 2017L, 2000L, 2017L, 2022L, 2013L, 2012L, 2000L, NA),
+  consistent_to   = c(NA, NA, NA, NA, NA, 2021L, NA, NA, 2020L, NA, NA, NA),
+  break_note = c("Q2/Q4 only before 2003 (semiannual filing by small credit unions)",
+                 "Q2/Q4 only before 2003",
+                 "Q2/Q4 only before 2003; networth is a ratio, networth_tot the dollar amount",
+                 "Continuous 2004-2026: the long-run business-lending series",
+                 "lns_mbl/dq_mbl end 2016; lns_comm/dq_comm from 2017Q3",
+                 "Field split in 2022Q1 (commercial / non-commercial); bridge with care",
                  "Farm accounts (042A5-A9) begin 2017Q3",
                  "Farm delinquency and charge-offs begin 2022Q1",
-                 "Reported 2014-2021 only",
-                 "Branch files from 2010Q3; coverage ramps until complete",
-                 "Field from FOICU; 2 entrants lack it",
+                 "Reported 2013-2020 only",
+                 "Branch files from 2010Q3 (89% coverage); complete from 2012Q2",
+                 "From FOICU, complete throughout",
                  "Hold one vintage fixed: 2013 and 2024 codes differ for 169 counties"))
 ready <- merge(ready, span, by = "field", all.x = TRUE, sort = FALSE)
-if (!is.na(full_from)) ready[series %like% "^Offices", consistent_from := as.integer(substr(full_from, 1, 4))]
 ready[, verdict := fcase(is.na(consistent_from), "Snapshot only (one vintage at a time)",
                          !is.na(consistent_to), sprintf("Usable %d-%d only", consistent_from, consistent_to),
-                         consistent_from <= 2013L, sprintf("Long-run trend from %d", consistent_from),
+                         consistent_from <= 2004L, sprintf("Long-run trend from %d", consistent_from),
                          default = sprintf("Short series from %d", consistent_from))]
 print(ready[, .(series, consistent_from, consistent_to, good_from, good_to, verdict)])   ## LOOK -- the slide table
 fwrite(ready, file.path(OUT10, "rq10_readiness.csv"))
@@ -147,13 +145,13 @@ if (!is.null(sq)) fwrite(sq, file.path(OUT10, "rq10_branch_coverage.csv"))
 ## timeline: one bar per series, from the first consistent year to the latest year
 zy <- max(raw$year)
 tl <- ready[!is.na(consistent_from), .(series, from = consistent_from, to = fifelse(is.na(consistent_to), zy, consistent_to),
-                                       kind = fifelse(consistent_from <= 2013L, "Long-run trend (2013 or earlier)", "Short series"))]
+                                       kind = fcase(!is.na(consistent_to), "Ends (definition break)", consistent_from <= 2004L, "Long-run (from 2000-2004)", default = "From 2012 or later"))]
 tl[, series := factor(series, levels = rev(series[order(from)]))]
 p10 <- ggplot(tl) +
   geom_segment(aes(x = from, xend = to + 1, y = series, yend = series, colour = kind), linewidth = 6) +
   geom_text(aes(x = from - 0.2, y = series, label = from), hjust = 1, size = 3.2, colour = "#5B6B72") +
-  scale_colour_manual(values = c("Long-run trend (2013 or earlier)" = "#0E4C55", "Short series" = "#E6550D"), name = NULL) +
-  scale_x_continuous(limits = c(2008, zy + 1), breaks = seq(2010, zy, 2)) +
+  scale_colour_manual(values = c("Long-run (from 2000-2004)" = "#0E4C55", "From 2012 or later" = "#6BAED6", "Ends (definition break)" = "#E6550D"), name = NULL) +
+  scale_x_continuous(limits = c(1998, zy + 1), breaks = seq(2000, zy, 4)) +
   labs(title = "How far back each series is consistent", x = NULL, y = NULL,
        caption = "Federally insured credit unions, NCUA call reports and branch files. Bars start at the first year with a consistent definition. Preliminary.") +
   theme_minimal(base_size = 11) + theme(legend.position = "bottom", plot.title = element_text(face = "bold"),
@@ -162,6 +160,6 @@ ggsave(file.path(OUT10, "rq10_timeline.png"), p10, width = 10, height = 5.5, dpi
 
 cat("\n=== SLIDE NUMBERS, Q10 ===\n")
 cat("Raw panel:", min(raw$year), "-", zy, "| study universe from 2010.\n")
-cat("Long-run (2013 or earlier):", paste(ready[consistent_from <= 2013L & is.na(consistent_to), series], collapse = "; "), "\n")
-cat("Short series:", paste(ready[consistent_from > 2013L | !is.na(consistent_to), series], collapse = "; "), "\n")
+cat("Long-run (from 2000-2004):", paste(ready[consistent_from <= 2004L & is.na(consistent_to), series], collapse = "; "), "\n")
+cat("Shorter or broken:", paste(ready[consistent_from > 2004L | !is.na(consistent_to), series], collapse = "; "), "\n")
 cat("Files written to", OUT10, "\n")
