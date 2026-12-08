@@ -102,21 +102,21 @@ zip_col <- intersect(c("zip5", "zip", "zip_code", "physicaladdresspostalcode"), 
 zip_col <- names(off_all)[tolower(names(off_all)) == zip_col][1]
 cat("ZIP column in the office data:", zip_col, "\n")                                      ## LOOK -- must not be NA
 cenco_m <- cenco[, .(fips, c_lon = lon, c_lat = lat)]
-for (q in c(Q0, QZ)) {
-  off <- unique(off_all[qidx == q, .(site_id, fips, zip_raw = as.character(get(zip_col)))], by = "site_id")
+for (this_q in c(Q0, QZ)) {   # not "q": the office table has a column called q, which data.table would use instead
+  off <- unique(off_all[qidx == this_q, .(site_id, fips, zip_raw = as.character(get(zip_col)))], by = "site_id")
   off[, zip5 := substr(gsub("[^0-9]", "", zip_raw), 1, 5)]
   off[nchar(zip5) %in% 3:4, zip5 := formatC(as.integer(zip5), width = 5, flag = "0")]    # leading zeros lost as numbers
   off <- merge(off, zcta, by = "zip5", all.x = TRUE)                                        # ZIP centroid
   n_zip <- sum(!is.na(off$lon))
   off <- merge(off, cenco_m, by = "fips", all.x = TRUE)                                      # county centroid fallback
   off[is.na(lon), `:=`(lon = c_lon, lat = c_lat)]
-  cat(lab(q), ": offices", nrow(off), "| located by ZIP", n_zip, "| by county", sum(!is.na(off$lon)) - n_zip,
+  cat(lab(this_q), ": offices", nrow(off), "| located by ZIP", n_zip, "| by county", sum(!is.na(off$lon)) - n_zip,
       "| not located", sum(is.na(off$lon)), "\n")                                         ## LOOK -- 'not located' should be ~0
   off <- off[!is.na(lon)]
   stopifnot("no offices located -- send me head(off_all) and head(zcta)" = nrow(off) > 0)
   off_sf <- st_as_sf(off, coords = c("lon", "lat"), crs = 4326)
   near <- st_nearest_feature(tr_sf, off_sf)
-  tr[, (paste0("miles_", if (q == Q0) "then" else "now")) := as.numeric(st_distance(tr_sf, off_sf[near, ], by_element = TRUE)) / MI]
+  tr[, (paste0("miles_", if (this_q == Q0) "then" else "now")) := as.numeric(st_distance(tr_sf, off_sf[near, ], by_element = TRUE)) / MI]
 }
 tr[county, on = "fips", rural := i.rural24]
 tr <- tr[!is.na(rural)]
