@@ -19,9 +19,14 @@
 source("M0_setup.R")
 source("2_rural_counties.R")
 source("3_callreport.R")                       # the corrected version (county_code fill)
-## maps.R and RQ4/RQ5 need county / sites / offices_q / cu. Use the master loader if it exists,
-## otherwise the legacy shim (as before).
-if (file.exists("rq_load.R") && file.exists(file.path(OUT_DIR, "master_frozen.rds"))) source("rq_load.R") else source("maps_legacy_shim.R")
+## maps.R and RQ4/RQ5 need county / sites / offices_q / cu from the frozen master (rq_load.R).
+## rq_load.R also loads the master's OLD cr (built before the county_code fix), so keep the
+## corrected cr aside and put it back afterwards.
+cr_fixed <- copy(cr)
+source("rq_load.R")
+cr <- cr_fixed; rm(cr_fixed)
+stopifnot("county / sites / offices_q / cu missing after rq_load.R" = all(sapply(c("county", "sites", "offices_q", "cu"), exists)))
+cat("Rows with county_code 0 left in cr:", cr[county_code %in% 0, .N], "\n")                     ## LOOK -- must be 0 (corrected cr in use)
 cat("cr:", nrow(cr), "rows |", uniqueN(cr$cu_number), "credit unions | quarters", min(cr$qidx), "-", max(cr$qidx), "\n")   ## LOOK
 
 ## ---- 0.2  the headline counts, both ways -----------------------------------------------------
