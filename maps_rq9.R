@@ -69,13 +69,14 @@ p22 <- ggplot() +
   geom_sf(data = st_sf, fill = NA, colour = C_STATE, linewidth = 0.3) +
   scale_fill_manual(values = setNames(c(C_CLOSER, C_SAME, C_FARTHER, C_NONRURAL), LV22), name = NULL, drop = FALSE) +
   scale_colour_manual(values = c("No credit union office in or next to the county (2026)" = C_ISOLATED), name = NULL) +
-  labs(title = sprintf("Rural credit union offices got slightly closer: %.1f%% of rural residents live more than 10 miles away, down from %.1f%%",
+  labs(title = sprintf("Rural residents got slightly closer to a credit union office: %.1f%% now live 10+ miles away (%.1f%% in 2013)",
                        pct_now, pct_then),
-       subtitle = sprintf("Rural counties, 2013Q1 to 2026Q1: %d got closer, %d got farther. Outlined: %d rural counties with no credit union office in or next to them.",
+       subtitle = sprintf("Rural counties, 2013Q1 to 2026Q1: %d got closer, %d got farther. Outlined: rural counties with no credit union office in or next to them (%d on the map).",
                           n_cl, n_fa, nrow(ISO)),
        caption = CAP9("Closer / farther = share of the county's residents more than 10 miles from an office changed by 10 points or more.")) +
   TH + guides(fill = guide_legend(order = 1, ncol = 2, override.aes = list(colour = "grey70")),
-              colour = guide_legend(order = 2, override.aes = list(fill = NA, linewidth = 0.8)))
+              colour = guide_legend(order = 2, override.aes = list(fill = NA, linewidth = 0.8))) +
+  theme(plot.title = element_text(face = "bold", size = 13.5))
 sv(p22, "map22_rural_access_change")
 
 ## ---- 23.1  map 23: counties that gained their first office or lost their last ------------
