@@ -97,16 +97,26 @@ tr_sf <- st_as_sf(tr, coords = c("lon", "lat"), crs = 4326)
 cat("Populated tracts:", nrow(tr), "\n")                                              ## LOOK -- about 83,000
 
 ## the same three steps for each date: locate offices, find the nearest, measure
+## (rewritten with plain merges: the first version located no offices, so every distance was NA)
+zip_col <- intersect(c("zip5", "zip", "zip_code", "physicaladdresspostalcode"), tolower(names(off_all)))[1]
+zip_col <- names(off_all)[tolower(names(off_all)) == zip_col][1]
+cat("ZIP column in the office data:", zip_col, "\n")                                      ## LOOK -- must not be NA
+cenco_m <- cenco[, .(fips, c_lon = lon, c_lat = lat)]
 for (q in c(Q0, QZ)) {
-  off <- unique(off_all[qidx == q, .(site_id, fips, zip5)], by = "site_id")
-  off[zcta,  on = "zip5", `:=`(lon = i.lon, lat = i.lat)]
-  off[is.na(lon), c("lon", "lat") := cenco[.SD, on = "fips", .(x.lon, x.lat)]]
+  off <- unique(off_all[qidx == q, .(site_id, fips, zip_raw = as.character(get(zip_col)))], by = "site_id")
+  off[, zip5 := substr(gsub("[^0-9]", "", zip_raw), 1, 5)]
+  off[nchar(zip5) %in% 3:4, zip5 := formatC(as.integer(zip5), width = 5, flag = "0")]    # leading zeros lost as numbers
+  off <- merge(off, zcta, by = "zip5", all.x = TRUE)                                        # ZIP centroid
+  n_zip <- sum(!is.na(off$lon))
+  off <- merge(off, cenco_m, by = "fips", all.x = TRUE)                                      # county centroid fallback
+  off[is.na(lon), `:=`(lon = c_lon, lat = c_lat)]
+  cat(lab(q), ": offices", nrow(off), "| located by ZIP", n_zip, "| by county", sum(!is.na(off$lon)) - n_zip,
+      "| not located", sum(is.na(off$lon)), "\n")                                         ## LOOK -- 'not located' should be ~0
   off <- off[!is.na(lon)]
+  stopifnot("no offices located -- send me head(off_all) and head(zcta)" = nrow(off) > 0)
   off_sf <- st_as_sf(off, coords = c("lon", "lat"), crs = 4326)
   near <- st_nearest_feature(tr_sf, off_sf)
-  miles <- as.numeric(st_distance(tr_sf, off_sf[near, ], by_element = TRUE)) / MI
-  tr[, (paste0("miles_", if (q == Q0) "then" else "now")) := miles]
-  cat(lab(q), ": offices located", nrow(off), "\n")                                  ## LOOK
+  tr[, (paste0("miles_", if (q == Q0) "then" else "now")) := as.numeric(st_distance(tr_sf, off_sf[near, ], by_element = TRUE)) / MI]
 }
 tr[county, on = "fips", rural := i.rural24]
 tr <- tr[!is.na(rural)]
@@ -248,6 +258,12 @@ oc[fp0, on = "cu_number", footprint := i.footprint]
 oc[is.na(footprint), footprint := "Not reporting in 2013Q1"]
 oc_tab <- dcast(oc[, .N, by = .(footprint, office_area = fifelse(rural == 1L, "Rural office", "Non-rural office"), event)],
                 footprint + office_area ~ event, value.var = "N", fill = 0)
+## consistency check: offices now should equal offices then - closed + opened
+chk_sites <- off_all[qidx %in% c(Q0, QZ), .(rows = .N, sites = uniqueN(site_id)), by = qidx]
+print(chk_sites)                                                                          ## LOOK -- rows should equal sites
+cat("Sites then", uniqueN(off_all[qidx == Q0, site_id]), "- closed", nrow(closed), "+ opened", nrow(opened),
+    "=", uniqueN(off_all[qidx == Q0, site_id]) - nrow(closed) + nrow(opened),
+    "| sites now", uniqueN(off_all[qidx == QZ, site_id]), "\n")                         ## LOOK -- the two should match
 oc_tab[, net := opened - closed][, opened_per_closed := round(opened / pmax(closed, 1), 2)]
 print(oc_tab[order(footprint, office_area)])                                           ## LOOK -- mixed: rural closings > openings while urban openings > closings?
 
