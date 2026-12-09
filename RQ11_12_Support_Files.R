@@ -173,7 +173,8 @@ m1 <- m1[order(cu_number, -year)][, .(lei = lei[1], n_leis = uniqueN(lei)), by =
 cat("Credit unions with more than one LEI over 2020-2025 (latest kept):", m1[n_leis > 1L, .N], "\n")   ## LOOK -- a handful (re-registrations)
 m1[, route := "1 HMDA Lender File"]
 
-m2 <- data.table(cu_number = integer(), lei = character())
+m2 <- data.table(cu_number = integer(), lei = character(), route = character())   # empty unless the crosswalk is found
+cat("OCE crosswalk found:", !is.null(LEI_XWALK_FILE) && file.exists(LEI_XWALK_FILE), "\n")   ## LOOK -- FALSE = check skipped (path not reachable)
 if (!is.null(LEI_XWALK_FILE) && file.exists(LEI_XWALK_FILE)) {
   xw <- as.data.table(haven::zap_labels(if (grepl("\\.dta$", LEI_XWALK_FILE)) haven::read_dta(LEI_XWALK_FILE) else fread(LEI_XWALK_FILE)))
   setnames(xw, tolower(names(xw)))
