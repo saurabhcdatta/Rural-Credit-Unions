@@ -14,25 +14,28 @@
 #     4. focus_counties.csv                 far-and-dense counties and the four focus regions
 #     5. county_population_housing_income.csv   population, owner-occupied homes, income, veterans
 #     6. hmda_cu_reporter_counts.csv        credit unions filing HMDA each year, and a first look at coverage
-#   Every file is built from PUBLIC data (Call Report, branch file, Census, USDA, the public HMDA
-#   Reporter Panel), so nothing here is confidential. No HMDA loan records are touched.
+#     7. hmda_lender_types.csv              every HMDA filer by year: credit union / bank / thrift / non-bank
+#   Every file is built from PUBLIC data (Call Report, branch file, Census, USDA, and the Philadelphia
+#   Fed's HMDA Lender File), so nothing here is confidential. No HMDA loan records are touched.
+#   The LEI-to-credit-union link comes from the Lender File's NCUA charter number, so no crosswalk is
+#   needed; the OCE HMDA crosswalk can be named in LEI_XWALK_FILE as a check and to fill gaps.
 #
 # HOW TO USE
 #   Fresh R session. Run block 0.1 of rerun_rq1_6_V4.R first (M0_setup.R, 2_rural_counties.R,
 #   3_callreport.R), so PANEL_FILE, CACHE_DIR, OUT_DIR, dl(), county, sites and cr exist.
 #   Then run this file ONE BLOCK AT A TIME and look at every ## LOOK line.
-#   Two files must be saved by hand once (the script tells you exactly which and where):
-#     - the HMDA Reporter Panel for each year 2020-2025 (block S.4)
-#     - the Appalachian Regional Commission county list (block S.8)
+#   Two files must be saved by hand once in data/raw (the script tells you exactly which):
+#     - hmda-2018-present.xlsx, the Philadelphia Fed HMDA Lender File (block S.3)
+#     - arc_counties.xlsx, the Appalachian Regional Commission county list (block S.8)
 #   Everything is written to  output/rq11_12_support/
 #
 # BLOCKS
 #   S.0  set-up and checks
 #   S.1  file 1: rural county list (with the HMDA geography fixes for Alaska and Connecticut)
 #   S.2  the credit union universe each year, and which are rural
-#   S.3  RSSD numbers from the public Call Report ZIPs (FOICU file), used to find LEIs
-#   S.4  the public HMDA Reporter Panel (saved by hand)
-#   S.5  file 2: LEI for each credit union
+#   S.3  the HMDA Lender File (Philadelphia Fed), saved by hand
+#   S.4  check that the Lender File's NCUA number is our charter number
+#   S.5  files 2 and 7: LEI for each credit union; every HMDA filer's lender type
 #   S.6  file 3: offices by county and year; credit unions by county and year
 #   S.7  file 5: county population, housing, income, veterans
 #   S.8  file 4: focus counties
@@ -49,16 +52,14 @@ stopifnot("county needs fips, uic24, rural24" = all(c("fips", "uic24", "rural24"
 stopifnot("sites needs cu_number, qidx, fips" = all(c("cu_number", "qidx", "fips") %in% names(sites)))
 
 SUP   <- file.path(OUT_DIR, "rq11_12_support"); dir.create(SUP, recursive = TRUE, showWarnings = FALSE)
-ZIPS  <- file.path(CACHE_DIR, "callreport_zips"); dir.create(ZIPS, showWarnings = FALSE)
-PANEL_DIR <- file.path(CACHE_DIR, "hmda_panel"); dir.create(PANEL_DIR, showWarnings = FALSE)
 YEARS <- 2020:2025                                   # HMDA years
 Q_LAST <- 2026L * 4L + 1L                            # 2026Q1, the study's latest quarter
 TERR  <- c("60", "66", "69", "72", "78")
 
-## OPTIONAL: if you already have an LEI-to-charter crosswalk (for example the one the fair-lending
-## screen uses), put its full path here. It needs a column for the charter number (cu_number or
-## charter) and one for the LEI. Leave as NULL to build the crosswalk from public files only.
-LEI_XWALK_FILE <- NULL
+## OPTIONAL CHECK: the OCE HMDA crosswalk the fair-lending screen uses (join_number/cu_number + LEI).
+## If the file is there, S.5 uses it to check the Lender File's links and to fill any gaps.
+## Set to NULL to skip. It is internal, so it stays on the network like everything else here.
+LEI_XWALK_FILE <- "//hqwinfs1/economist/Projects/HMDA/Agency Data/HMDA XWALK/hmda_xwalk_2002-2025.dta"
 
 ## a small helper: write a CSV and say how many rows went out
 put <- function(x, f) { fwrite(x, file.path(SUP, f)); cat(sprintf("  wrote %-40s %8s rows\n", f, format(nrow(x), big.mark = ","))) }
@@ -117,93 +118,98 @@ cu_yr[, .(credit_unions = uniqueN(cu_number), rural = uniqueN(cu_number[rural_hq
           rural_1m_plus = uniqueN(cu_number[rural_hq == 1L & assets_tot >= 1e6])), by = year]   ## LOOK -- 2026: rural 474, 1m+ 463
 stopifnot(cu_yr[year == 2026L & rural_hq == 1L, uniqueN(cu_number)] == 474L)
 
-## ---- S.3  RSSD numbers from the public Call Report ZIPs ---------------------------------------
-## HMDA identifies lenders by LEI. The public HMDA Reporter Panel also gives each lender's RSSD
-## (Federal Reserve ID), and NCUA's FOICU file gives each credit union's RSSD. RSSD is the bridge.
-## We read FOICU from the year-end ZIPs 2020-2025 and 2026Q1, so credit unions that merged away
-## during 2020-2025 are covered too. ZIPs are kept in data/raw/callreport_zips and reused.
-zips <- data.table(ym = c(sprintf("%d-12", YEARS), "2026-03"))
-zips[, `:=`(url = sprintf("https://ncua.gov/files/publications/analysis/call-report-data-%s.zip", ym),
-            dest = file.path(ZIPS, sprintf("call-report-data-%s.zip", ym)))]
-fo <- rbindlist(lapply(seq_len(nrow(zips)), function(i) {
-  z <- tryCatch(dl(zips$url[i], zips$dest[i]), error = function(e) NA)
-  if (is.na(z)) { cat("  could not download", zips$url[i], "\n    -> open it in Edge and save it as", zips$dest[i], "\n"); return(NULL) }
-  inner <- grep("foicu", unzip(z, list = TRUE)$Name, value = TRUE, ignore.case = TRUE)[1]
-  if (is.na(inner)) { cat("  no FOICU file inside", basename(z), "\n"); return(NULL) }
-  td <- tempfile(); dir.create(td); unzip(z, files = inner, exdir = td, junkpaths = TRUE)
-  x <- fread(file.path(td, basename(inner)), colClasses = "character", showProgress = FALSE)
-  unlink(td, recursive = TRUE)
-  setnames(x, tolower(names(x)))
-  data.table(ym = zips$ym[i], cu_number = as.integer(x$cu_number),
-             rssd = if ("rssd" %in% names(x)) suppressWarnings(as.numeric(x$rssd)) else NA_real_,
-             foicu_name = x$cu_name, foicu_state = x$state)
-}), fill = TRUE)
-fo[, .(rows = .N, with_rssd = sum(!is.na(rssd) & rssd > 0)), by = ym]                          ## LOOK -- most rows should have an RSSD
-if (fo[, sum(!is.na(rssd) & rssd > 0)] == 0) cat("*** FOICU has no RSSD column: the LEI match will rely on the name match and LEI_XWALK_FILE.\n")
-setorder(fo, cu_number, -ym)
-fo1 <- fo[, .(rssd = rssd[!is.na(rssd) & rssd > 0][1], foicu_name = foicu_name[1], foicu_state = foicu_state[1]), by = cu_number]
+## ---- S.3  the HMDA Lender File (Philadelphia Fed, "Avery file"), saved by hand once ------------
+## The CFPB stopped producing the HMDA Reporter Panel; the Lender File replaces it and is better
+## for us. One row per HMDA filer per year (2018-2025), with the LEI, the regulator (CODE), the
+## institution type (TYPE: 10-14 banks, 20-23 thrifts, 30-33 credit unions, 40-41 independent
+## mortgage companies) and, for credit unions, the NCUA charter number (NCUA). So the LEI-to-credit-
+## union link comes straight from the file: no crosswalk needed.
+## Save it from https://www.philadelphiafed.org/surveys-and-data/consumer-finance-data/home-mortgage-disclosure-act-lender-file
+## ("2018-2025 HMDA Lender File", hmda-2018-present.xlsx) into data/raw, under that name.
+AVERY_FILE <- file.path(CACHE_DIR, "hmda-2018-present.xlsx")
+stopifnot("save hmda-2018-present.xlsx in data/raw first (see the comment above)" = file.exists(AVERY_FILE))
+readxl::excel_sheets(AVERY_FILE)                                                              ## LOOK -- one data sheet expected
+av <- as.data.table(readxl::read_excel(AVERY_FILE, sheet = 1, guess_max = 50000))
+setnames(av, tolower(names(av)))
+need <- c("year", "lei", "code", "type", "ncua", "assets")
+stopifnot("Lender File is missing a column we need -- check the sheet" = all(need %in% names(av)))
+av <- av[, .(year = as.integer(year), lei = toupper(trimws(lei)), agency_code = as.integer(code),
+             type = as.integer(type), ncua = suppressWarnings(as.integer(ncua)),
+             assets_k = as.numeric(assets), lender_name = if ("namet" %in% names(av)) namet else NA_character_,
+             lar_records = if ("lar" %in% names(av)) as.numeric(lar) else NA_real_)]
+av <- av[year %in% YEARS & nzchar(lei)]
+av[, lender_type := fcase(type %between% c(30L, 33L), "Credit union",
+                          type %between% c(10L, 14L), "Bank",
+                          type %between% c(20L, 23L), "Thrift",
+                          type %between% c(40L, 41L), "Non-bank (independent mortgage company)",
+                          agency_code == 5L,          "Credit union",
+                          default = "Unknown")]
+av[, .(filers = .N, credit_unions = sum(lender_type == "Credit union"), ncua_filed = sum(agency_code == 5L),
+       cu_with_ncua_id = sum(lender_type == "Credit union" & ncua > 0, na.rm = TRUE)), by = year][order(year)]   ## LOOK -- every year 2020-2025 present
+stopifnot(av[, uniqueN(year)] == length(YEARS))
 
-## ---- S.4  the public HMDA Reporter Panel (saved by hand, once) --------------------------------
-## For each year 2020-2025: go to https://ffiec.cfpb.gov/data-publication/snapshot-national-loan-level-dataset
-## pick the year, download "Reporter Panel" (a zip), unzip it, and save the file in:
-cat("Save the Reporter Panel files (one per year, any name containing the year) in:\n  ", PANEL_DIR, "\n")   ## LOOK
-pf <- list.files(PANEL_DIR, "\\.(csv|txt)$", full.names = TRUE, ignore.case = TRUE)
-stopifnot("no Reporter Panel files found yet -- save them first (see the line above)" = length(pf) > 0)
-rp <- rbindlist(lapply(pf, function(f) {
-  x <- fread(f, colClasses = "character", showProgress = FALSE)
-  setnames(x, tolower(names(x)))
-  if (!"activity_year" %in% names(x)) x[, activity_year := regmatches(basename(f), regexpr("20[0-9]{2}", basename(f)))]
-  x[, .(year = as.integer(activity_year), lei = toupper(trimws(lei)), agency_code = as.integer(agency_code),
-        rssd = suppressWarnings(as.numeric(respondent_rssd)), panel_name = respondent_name, panel_state = respondent_state)]
-}), fill = TRUE)
-rp <- unique(rp[year %in% YEARS])
-rp[, .(reporters = uniqueN(lei), ncua_reporters = uniqueN(lei[agency_code == 5L])), by = year][order(year)]   ## LOOK -- every year 2020-2025 present?
+## ---- S.4  check that the Lender File's NCUA number is our charter number --------------------------
+## The NCUA field should be the credit union's charter number (cu_number in the Call Report).
+## Check it: almost every NCUA number in the Lender File should be a credit union in our panel.
+## If join_number matches better, the script uses join_number instead and says so.
+ids <- av[ncua > 0, unique(ncua)]
+rate_cu   <- mean(ids %in% pn$cu_number)
+rate_join <- if ("join_number" %in% names(pn)) mean(ids %in% as.integer(pn$join_number)) else NA
+cat(sprintf("NCUA numbers found as cu_number: %.1f%% | as join_number: %s\n", 100 * rate_cu,
+            if (is.na(rate_join)) "n/a" else sprintf("%.1f%%", 100 * rate_join)))               ## LOOK -- expect 95%+ on one of them
+KEY <- if (!is.na(rate_join) && rate_join > rate_cu) "join_number" else "cu_number"
+cat("Linking on:", KEY, "\n")                                                                  ## LOOK
+if (KEY == "join_number") {
+  jmap <- unique(pn[, .(ncua = as.integer(join_number), cu_number)])
+} else {
+  jmap <- unique(pn[, .(ncua = as.integer(cu_number), cu_number)])
+}
 
 ## ---- S.5  FILE 2: LEI for each credit union ---------------------------------------------------
-## Three routes, best first:
-##   1 your own crosswalk (LEI_XWALK_FILE), if given
-##   2 RSSD: same RSSD in FOICU and in the Reporter Panel
-##   3 name and state, for NCUA-filed panel lenders still unmatched (unique matches only)
-norm_cu <- function(x) {
-  x <- toupper(x); x <- gsub("&", " AND ", x, fixed = TRUE); x <- gsub("[^A-Z0-9 ]", " ", x)
-  x <- gsub("\\bFEDERAL CREDIT UNION\\b", "FCU", x); x <- gsub("\\bCREDIT UNION\\b", "CU", x)
-  x <- gsub("^THE ", "", x); gsub("\\s+", " ", trimws(x))
-}
-m1 <- data.table(cu_number = integer(), lei = character())
-if (!is.null(LEI_XWALK_FILE)) {
-  xw <- fread(LEI_XWALK_FILE, colClasses = "character"); setnames(xw, tolower(names(xw)))
-  cc <- grep("cu_number|charter", names(xw), value = TRUE)[1]; lc <- grep("^lei$", names(xw), value = TRUE)[1]
-  stopifnot("crosswalk needs a charter column and an lei column" = !is.na(cc) && !is.na(lc))
-  m1 <- unique(xw[, .(cu_number = as.integer(get(cc)), lei = toupper(trimws(get(lc))))])[!is.na(cu_number) & nzchar(lei)]
-}
-lei_by_rssd <- unique(rp[!is.na(rssd) & rssd > 0, .(rssd, lei, year)])[order(rssd, -year)][, .(lei = lei[1]), by = rssd]
-m2 <- merge(fo1[!is.na(rssd), .(cu_number, rssd)], lei_by_rssd, by = "rssd")[, .(cu_number, lei)]
-done_cu <- union(m1$cu_number, m2$cu_number); done_lei <- union(m1$lei, m2$lei)
-p5 <- unique(rp[agency_code == 5L & !lei %in% done_lei, .(lei, key = paste(norm_cu(panel_name), panel_state))])
-f5 <- fo1[!cu_number %in% done_cu, .(cu_number, key = paste(norm_cu(foicu_name), foicu_state))]
-p5 <- p5[, if (.N == 1L) .SD, by = key]; f5 <- f5[, if (.N == 1L) .SD, by = key]
-m3 <- merge(f5, p5, by = "key")[, .(cu_number, lei)]
+## Route 1: the Lender File (NCUA number -> charter). Route 2 (optional): your own crosswalk, used only
+## to fill credit unions the Lender File leaves without an LEI, and as a check on route 1.
+m1 <- merge(unique(av[ncua > 0, .(lei, ncua, year)]), jmap, by = "ncua")[, .(cu_number, lei, year)]
+m1 <- m1[order(cu_number, -year)][, .(lei = lei[1], n_leis = uniqueN(lei)), by = cu_number]   # latest LEI per credit union
+cat("Credit unions with more than one LEI over 2020-2025 (latest kept):", m1[n_leis > 1L, .N], "\n")   ## LOOK -- a handful (re-registrations)
+m1[, route := "1 HMDA Lender File"]
 
-xw_all <- rbind(m1[, route := "1 own crosswalk"], m2[, route := "2 RSSD"], m3[, route := "3 name and state"])
-xw_all <- xw_all[order(cu_number, route)][, .SD[1], by = cu_number]          # best route per credit union
-xw_all <- xw_all[order(lei, route)][, .SD[1], by = lei]                      # and one credit union per LEI
-xw_all[, .N, by = route][order(route)]                                                          ## LOOK
-cat("Credit unions with an LEI:", nrow(xw_all), "\n")                                           ## LOOK
+m2 <- data.table(cu_number = integer(), lei = character())
+if (!is.null(LEI_XWALK_FILE) && file.exists(LEI_XWALK_FILE)) {
+  xw <- as.data.table(haven::zap_labels(if (grepl("\\.dta$", LEI_XWALK_FILE)) haven::read_dta(LEI_XWALK_FILE) else fread(LEI_XWALK_FILE)))
+  setnames(xw, tolower(names(xw)))
+  idc <- intersect(c("cu_number", "join_number", "charter"), names(xw))[1]; lc <- intersect("lei", names(xw))[1]
+  stopifnot("crosswalk needs cu_number or join_number, and lei" = !is.na(idc) && !is.na(lc))
+  xw <- unique(xw[, .(id = as.integer(get(idc)), lei = toupper(trimws(as.character(get(lc)))))])[!is.na(id) & nzchar(lei)]
+  if (idc == "join_number" && "join_number" %in% names(pn)) {
+    xw <- merge(xw, unique(pn[, .(id = as.integer(join_number), cu_number)]), by = "id")
+  } else xw[, cu_number := id]
+  m2 <- unique(xw[, .(cu_number, lei)])
+  ## check: where both routes give an LEI, do they agree?
+  chk <- merge(m1[, .(cu_number, lei_avery = lei)], m2, by = "cu_number")
+  cat(sprintf("Crosswalk check: %d credit unions in both | LEI agrees for %.1f%%\n",
+              chk[, uniqueN(cu_number)], 100 * chk[, any(lei == lei_avery), by = cu_number][, mean(V1)]))   ## LOOK -- expect ~100%
+  m2 <- m2[!cu_number %in% m1$cu_number][, .SD[1], by = cu_number][, route := "2 own crosswalk"]
+}
+xw_all <- rbind(m1[, .(cu_number, lei, route)], m2[, .(cu_number, lei, route)])
+xw_all <- xw_all[order(lei, route)][, .SD[1], by = lei]                       # one credit union per LEI
+xw_all[, .N, by = route]                                                                       ## LOOK
+cat("Credit unions with an LEI:", nrow(xw_all), "\n")                                          ## LOOK -- roughly 1,700-2,000 (HMDA filers)
 
-## NCUA-filed panel lenders we could not match: check these by hand (should be few)
-un5 <- unique(rp[agency_code == 5L & !lei %in% xw_all$lei, .(lei, panel_name, panel_state, last_year = year)])[order(lei, -last_year)][, .SD[1], by = lei]
-cat("NCUA-filed HMDA lenders with no credit union match:", nrow(un5), "\n")                   ## LOOK -- written to unmatched_ncua_hmda_lenders.csv
-put(un5, "unmatched_ncua_hmda_lenders.csv")
+## credit unions in the Lender File that did not link to our panel: check by hand (should be few)
+un5 <- av[lender_type == "Credit union" & !lei %in% xw_all$lei, .(lei, ncua, lender_name, agency_code, type, last_year = year)][order(lei, -last_year)][, .SD[1], by = lei]
+cat("Lender File credit unions not linked to the panel:", nrow(un5), "\n")                    ## LOOK -- written to unlinked_cu_hmda_lenders.csv
+put(un5, "unlinked_cu_hmda_lenders.csv")
 
 ## one row per credit union (latest picture) ...
 last <- cu_yr[order(cu_number, -qidx)][, .SD[1], by = cu_number]
-cu_lei <- merge(last[, .(cu_number, last_year = year, hq_fips, state_code, assets_latest = assets_tot)],
+cu_lei <- merge(last[, .(cu_number, last_year = year, hq_fips, assets_latest = assets_tot)],
                 cu_yr[, .(rural_hq_2026q1 = as.integer(any(rural_hq == 1L & year == 2026L)),
                           rural_hq_any_2020_2025 = as.integer(any(rural_hq == 1L & year <= 2025L))), by = cu_number], by = "cu_number")
-cu_lei <- merge(cu_lei, fo1[, .(cu_number, cu_name = foicu_name, state = foicu_state, rssd)], by = "cu_number", all.x = TRUE)
-cu_lei <- merge(cu_lei, xw_all[, .(cu_number, lei, lei_match = route)], by = "cu_number", all.x = TRUE)
-setcolorder(cu_lei, c("cu_number", "cu_name", "state", "hq_fips", "lei", "lei_match", "rssd", "rural_hq_2026q1", "rural_hq_any_2020_2025", "assets_latest", "last_year"))
-cu_lei[, .(credit_unions = .N, with_lei = sum(!is.na(lei))), by = rural_hq_2026q1]            ## LOOK -- rural_hq_2026q1 = 1 must be 474 rows
+if ("cu_name" %in% names(last)) cu_lei <- merge(cu_lei, last[, .(cu_number, cu_name)], by = "cu_number")
+cu_lei <- merge(cu_lei, xw_all[, .(cu_number, lei, lei_source = route)], by = "cu_number", all.x = TRUE)
+setcolorder(cu_lei, intersect(c("cu_number", "cu_name", "hq_fips", "lei", "lei_source", "rural_hq_2026q1",
+                                "rural_hq_any_2020_2025", "assets_latest", "last_year"), names(cu_lei)))
+cu_lei[, .(credit_unions = .N, with_lei = sum(!is.na(lei))), by = rural_hq_2026q1]           ## LOOK -- rural_hq_2026q1 = 1 must be 474 rows
 stopifnot(cu_lei[rural_hq_2026q1 == 1L, .N] == 474L)
 put(cu_lei, "cu_lei_list.csv")
 
@@ -211,6 +217,12 @@ put(cu_lei, "cu_lei_list.csv")
 cu_rural_by_year <- merge(cu_yr[year <= 2025L, .(cu_number, year, hq_fips, rural_hq, assets_tot)], xw_all[, .(cu_number, lei)], by = "cu_number", all.x = TRUE)
 put(cu_rural_by_year, "cu_rural_by_year.csv")
 
+## ... and every HMDA filer's type by year, so banks, thrifts, credit unions and non-banks separate cleanly
+lt <- merge(av[, .(year, lei, lender_type, type, agency_code, ncua, assets_k, lender_name)],
+            xw_all[, .(lei, cu_number)], by = "lei", all.x = TRUE)
+lt[!is.na(cu_number), lender_type := "Credit union"]                          # catches CU-owned filers coded otherwise
+lt[, .N, by = .(year, lender_type)][order(year, lender_type)] |> dcast(year ~ lender_type, value.var = "N")   ## LOOK
+put(lt, "hmda_lender_types.csv")
 ## ---- S.6  FILE 3: offices by county and year; credit unions by county and year ----------------
 ## Offices = headquarters + branches (ATMs are not offices), at year end, credit unions in the universe only.
 QQ  <- data.table(year = YEARS, qidx = YEARS * 4L + 4L)
@@ -349,13 +361,13 @@ put(fc[, .(county_fips, state, county_name, focus_area, far_dense, high_need, no
     "focus_counties.csv")
 
 ## ---- S.9  FILE 6: credit unions reporting HMDA, and a first look at coverage ------------------
-## From the public Reporter Panel: how many credit unions filed HMDA each year (NCUA-filed, plus
-## credit unions over $10bn that file with the CFPB), and how many of that year's RURAL credit unions filed.
+## From the Lender File: how many credit unions filed HMDA each year (NCUA-filed, plus those over
+## $10bn filing with the CFPB), and how many of that year's RURAL credit unions filed.
 cu_leis <- unique(xw_all$lei)
-rep_n <- rp[, .(ncua_filed = uniqueN(lei[agency_code == 5L]),
+rep_n <- lt[, .(ncua_filed = uniqueN(lei[agency_code == 5L]),
                 cu_cfpb_filed = uniqueN(lei[agency_code == 9L & lei %in% cu_leis]),
-                cu_all = uniqueN(lei[agency_code == 5L | lei %in% cu_leis])), by = year]
-rur <- merge(cu_rural_by_year[rural_hq == 1L], unique(rp[, .(year, lei, in_hmda = 1L)]), by = c("year", "lei"), all.x = TRUE)
+                cu_all = uniqueN(lei[lender_type == "Credit union"])), by = year]
+rur <- merge(cu_rural_by_year[rural_hq == 1L], unique(av[, .(year, lei, in_hmda = 1L)]), by = c("year", "lei"), all.x = TRUE)
 cov <- rur[, .(rural_cus = uniqueN(cu_number), rural_cus_in_hmda = uniqueN(cu_number[in_hmda %in% 1L]),
                rural_assets_bn = round(sum(assets_tot) / 1e9, 1), rural_assets_in_hmda_bn = round(sum(assets_tot[in_hmda %in% 1L]) / 1e9, 1)), by = year]
 rep_n <- merge(rep_n, cov, by = "year")[order(year)]
@@ -363,7 +375,6 @@ rep_n[, `:=`(pct_rural_cus_in_hmda = round(100 * rural_cus_in_hmda / rural_cus, 
              pct_rural_assets_in_hmda = round(100 * rural_assets_in_hmda_bn / rural_assets_bn, 1))]
 print(rep_n)                                                                                    ## LOOK -- the coverage figure for the memo
 put(rep_n, "hmda_cu_reporter_counts.csv")
-
 ## ---- S.10  README and a list of what was written --------------------------------------------
 readme <- c(
   "RQ11/RQ12 support files -- Rural Credit Unions Study (ROAD Act Sec. 909), NCUA OCE",
@@ -372,8 +383,8 @@ readme <- c(
   "usda_2024_rural_counties_all.csv  county_fips, state, county_name, uic2024, rural (1/0), hmda_years, note.",
   "    2024 Urban Influence Codes 3,6,7,8,9 = rural (12 CFR 1026.35); use for every year. Adds 02261 (Alaska, 2020-21)",
   "    and Connecticut's old counties (2020-21, non-rural) so every HMDA county code matches.",
-  "cu_lei_list.csv  one row per credit union (charter types 1-2) present 2020-2026Q1: cu_number, cu_name, state, hq_fips, lei,",
-  "    lei_match (1 own crosswalk / 2 RSSD / 3 name and state), rssd, rural_hq_2026q1 (474 = 1), rural_hq_any_2020_2025, assets_latest, last_year.",
+  "cu_lei_list.csv  one row per credit union (charter types 1-2) present 2020-2026Q1: cu_number, cu_name, hq_fips, lei,",
+  "    lei_source (1 HMDA Lender File / 2 OCE crosswalk), rural_hq_2026q1 (474 = 1), rural_hq_any_2020_2025, assets_latest, last_year.",
   "cu_rural_by_year.csv  cu_number, year (2020-2025, Q4), hq_fips, rural_hq that year, assets_tot, lei.",
   "cu_office_county_year.csv  county_fips, year (Q4), rural, cu_offices (HQ + branches), cu_providers, has_cu_office.",
   "    Alaska: an office in 02261 is counted in both 02063 and 02066 from 2022. Connecticut old counties have no office data (non-rural).",
@@ -384,8 +395,10 @@ readme <- c(
   "county_population_housing_income.csv  county_fips, year, pop (Census estimates; pop_year_used shows carry-forward),",
   "    housing_units, occupied_units, owner_occupied, median_hh_income, adults_18plus, veterans (ACS 2019-2023 five-year).",
   "hmda_cu_reporter_counts.csv  by year: NCUA-filed HMDA reporters, credit unions filing with the CFPB, all credit unions,",
-  "    and rural credit unions (that year) found in the HMDA Reporter Panel, by count and by assets.",
-  "unmatched_ncua_hmda_lenders.csv  NCUA-filed HMDA lenders with no charter match (check by hand).")
+  "    and rural credit unions (that year) found in the HMDA Lender File, by count and by assets.",
+  "hmda_lender_types.csv  every HMDA filer by year: lei, lender_type (Credit union / Bank / Thrift / Non-bank), Lender File TYPE,",
+  "    agency_code, ncua (charter), assets_k (thousands), lender_name, cu_number where linked. Source: Philadelphia Fed HMDA Lender File.",
+  "unlinked_cu_hmda_lenders.csv  credit unions in the Lender File that did not link to the Call Report panel (check by hand).")
 writeLines(readme, file.path(SUP, "README.txt"))
 data.table(file = list.files(SUP), kb = round(file.size(list.files(SUP, full.names = TRUE)) / 1024))   ## LOOK -- the files to send
 cat("\nDone. Send everything in", SUP, "to the colleague (it is all public data).\n")
