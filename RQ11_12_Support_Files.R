@@ -317,7 +317,9 @@ j0 <- jsonlite::fromJSON(acs0); a0 <- as.data.table(j0[-1, , drop = FALSE]); set
 for (v in grep("^B", names(a0), value = TRUE)) a0[, (v) := as.numeric(get(v))]
 a0 <- a0[, .(county_fips = paste0(state, county), broadband = 100 * B28002_004E / B28002_001E,
              no_car = 100 * B08201_002E / B08201_001E, poverty = 100 * B17001_002E / B17001_001E)]
-fc <- merge(rc[rural == 1L & hmda_years != "2020-2021", .(county_fips, state, county_name)], a0, by = "county_fips", all.x = TRUE)
+fc <- merge(rc[rural == 1L & hmda_years != "2020-2021" & !substr(county_fips, 1, 2) %in% c("60", "66", "69", "72", "78"),   # states + DC only (1,556)
+               .(county_fips, state, county_name)], a0, by = "county_fips", all.x = TRUE)
+cat("Rural counties in the focus file:", nrow(fc), "(expect 1,556)\n")                       ## LOOK
 ## office presence at the latest quarter (Alaska parts take the old county's value)
 has_now <- unique(sites[qidx == Q_LAST & !is.na(fips) & cu_number %in% cu_yr[year == 2026L, cu_number], fips])
 if ("02261" %in% has_now) has_now <- c(has_now, "02063", "02066")
