@@ -209,8 +209,17 @@ print(data.table(file = list.files(IN17), kb = round(file.size(list.files(IN17, 
 read_any <- function(stem) {
   f <- list.files(IN17, paste0("^", stem, "\\.(xlsx|xls|csv)$"), full.names = TRUE, ignore.case = TRUE)[1]
   if (is.na(f)) { cat("  not found:", stem, "-- skipped\n"); return(NULL) }
-  x <- if (grepl("\\.xlsx?$", f, ignore.case = TRUE)) as.data.table(readxl::read_excel(f, guess_max = 20000))
-       else fread(f, colClasses = "character", showProgress = FALSE)
+  x <- if (grepl("\\.xlsx?$", f, ignore.case = TRUE)) {
+    ## some files (the certified CDFI list) have title rows above the header: find the header row,
+    ## the first row in the top 30 that has both a 'name' cell and a 'state' cell
+    raw <- as.data.table(readxl::read_excel(f, col_names = FALSE, col_types = "text", .name_repair = "minimal"))
+    hr <- which(apply(head(raw, 30), 1, function(r) any(grepl("name", r, ignore.case = TRUE)) && any(grepl("^\\s*state", r, ignore.case = TRUE))))[1]
+    if (is.na(hr)) hr <- 1L
+    hd <- as.character(unlist(raw[hr])); hd[is.na(hd) | hd == ""] <- paste0("col", which(is.na(hd) | hd == ""))
+    y <- raw[(hr + 1L):.N]; setnames(y, make.unique(hd))
+    if (hr > 1L) cat("  (header found on row", hr, "of", basename(f), ")\n")
+    y[rowSums(!is.na(y)) > 0]
+  } else fread(f, colClasses = "character", showProgress = FALSE)
   setnames(x, make.names(tolower(trimws(names(x))), unique = TRUE))
   cat("  read", basename(f), ":", nrow(x), "rows |", paste(head(names(x), 12), collapse = ", "), "\n")
   x
