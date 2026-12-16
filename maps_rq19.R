@@ -65,7 +65,7 @@ p32 <- ggplot() +
   scale_fill_manual(values = setNames(c(SEQ5, "#E8E3D3", C_SERVED, C_NONRURAL), LV32), name = "Yearly chance of a first credit union office",
                     drop = FALSE) +
   scale_colour_manual(values = c("High-need or far-and-dense county" = C_FOCUS), name = NULL) +
-  labs(title = sprintf("%d of %d rural counties with no credit union have a 1%%+ yearly chance of gaining one; %d are under 0.5%%",
+  labs(title = sprintf("%d of %d rural counties with no credit union have a 1%%+ yearly chance of gaining one;\n%d are under 0.5%%",
                        n_hi, nrow(ch), n_lo),
        subtitle = "Predicted from the RQ19 county model (population, past office, nearby credit unions, needs), in a typical year. Outlined: high-need or far-and-dense.",
        caption = CAP19("Discrete-time hazard model of first credit union offices in unserved rural counties, 2013-2025 (96 events); average year effect, conditions at end-2024.")) +
@@ -97,7 +97,7 @@ p33 <- ggplot() +
   geom_point(data = seg, aes(x = x0, y = y0), colour = C_NAVY, size = 0.9) +
   scale_fill_manual(values = c("First ever (2012 on)" = "#045A8D", "Re-entry (county had an office before)" = "#74A9CF",
                                "Rural county" = C_NONE, "Non-rural county" = C_NONRURAL), name = NULL, drop = FALSE) +
-  labs(title = sprintf("Credit unions reach unserved counties in short steps: the median first office was %.0f miles from the entrant's nearest office",
+  labs(title = sprintf("Credit unions reach unserved counties in short steps:\nthe median first office was %.0f miles from the entrant's nearest office",
                        median(stp$miles, na.rm = TRUE)),
        subtitle = sprintf("%d first offices by existing credit unions in rural counties with no credit union, 2013-2025. Line = from the entrant's nearest office the year before.",
                           nrow(stp)),
