@@ -247,6 +247,11 @@ if (!is.null(awd)) {
                  amount = money(get(pick(awd, "amount|award\\.?\\$|total", "amount"))),
                  type = if (any(grepl("type", names(awd)))) get(pick(awd, "type", "type")) else NA_character_)]
   awd[, source := "CDFI Fund award"]
+  ## keep money a credit union can actually receive and spend. Dropped: NMTC (tax-credit allocation
+  ## authority to CDEs, not cash), BEA (banks only), BOND (bond guarantees).
+  DROP_PROG <- c("NMTC", "BEA", "BOND")
+  cat("  dropped programs:", paste(DROP_PROG, collapse = ", "), "--", awd[program %in% DROP_PROG, .N], "awards\n")
+  awd <- awd[!program %in% DROP_PROG]
   print(awd[, .(awards = .N, dollars_m = round(sum(amount, na.rm = TRUE) / 1e6, 1)), by = program][order(-awards)])   ## LOOK -- programs present
 }
 ecip <- read_any("ecip_awards")
@@ -335,7 +340,12 @@ cat("Support records matched:", nrow(sup), "| credit unions:", uniqueN(sup$cu_nu
 print(sup[, .(records = .N, credit_unions = uniqueN(cu_number), dollars_m = round(sum(amount, na.rm = TRUE) / 1e6, 1),
               first = min(year), last = max(year)), by = family])                                ## LOOK
 cert_cu <- if (!is.null(cert)) unique(ext[source == "CDFI certified" & !is.na(cu_number), cu_number]) else integer()
-first_sup <- sup[, .(first_year = min(year), first_family = family[which.min(year)], dollars_total = sum(amount, na.rm = TRUE)), by = cu_number]
+first_sup <- sup[, .(first_year = min(year), first_family = family[which.min(year)],
+                     dollars_first = sum(amount[year == min(year)], na.rm = TRUE),      # the first year's money (for the dose)
+                     dollars_total = sum(amount, na.rm = TRUE)), by = cu_number]
+print(merge(sup, cr[qidx == max(qidx), .(cu_number, rural)], by = "cu_number", all.x = TRUE)[,
+      .(awards = .N, credit_unions = uniqueN(cu_number), rural_cus = uniqueN(cu_number[rural %in% 1L]),
+        dollars_m = round(sum(amount, na.rm = TRUE) / 1e6, 1)), by = program][order(-awards)])    ## LOOK -- programs reaching credit unions
 
 ## ---- 17.3  H4: who gets support -----------------------------------------------------------
 ## Latest year-end picture of every credit union (cr, $1m+), with support flags.
@@ -362,6 +372,7 @@ if (file.exists(fc_f)) {
   fc <- fread(fc_f, colClasses = c(county_fips = "character"))
   gap <- merge(gap, fc[, .(fips = county_fips, focus_area)], by = "fips", all.x = TRUE)
 } else { cat("focus_counties.csv not found -- run RQ11_12_Support_Files.R for the focus-area split\n"); gap[, focus_area := NA_character_] }
+print(gap[, .N, by = focus_area])                                                                ## LOOK -- focus areas present? (all NA = file missing)
 og <- merge(off_now[fips %in% rural_f], gap, by = "fips")
 og[, `:=`(supported = as.integer(cu_number %in% first_sup$cu_number), cdfi_cert = as.integer(cu_number %in% cert_cu))]
 print(og[, .(rural_counties = uniqueN(fips),
@@ -390,6 +401,8 @@ yr <- merge(yr, first_sup[, .(cu_number, first_year)], by = "cu_number", all.x =
 ## cohorts: first support 2014+ (two pre-years of office data); earlier recipients are dropped from the event study
 yr[, cohort := fifelse(is.na(first_year), 10000L, as.integer(first_year))]
 ES <- yr[cohort >= 2014L]
+## keep 8 years either side of first support (the far tails rest on one or two cohorts)
+ES <- ES[cohort == 10000L | (year - cohort) %between% c(-8L, 8L)]
 for (v in c("g_members", "g_loans")) set(ES, which(!is.finite(ES[[v]])), v, NA_real_)
 ES[, `:=`(g_members = pmin(pmax(g_members, -50), 50), g_loans = pmin(pmax(g_loans, -50), 50),
           any_rural = as.integer(rural_cty > 0L), any_new_unserved = as.integer(new_unserved > 0L))]
@@ -418,15 +431,16 @@ if (!is.null(es_lid[[1]])) iplot(es_lid[[1]], main = "Rural counties with an off
 pre <- rbindlist(lapply(seq_along(Y17), function(i) { m <- es_lid[[i]]; if (is.null(m)) return(NULL)
   ct <- coeftable(m); pr <- grep("year::-[2-9]", rownames(ct), value = TRUE)
   if (!length(pr)) return(NULL)
-  w <- wald(m, keep = "^year::-([2-9]|1[0-9])$", print = FALSE)
-  wp <- if (is.list(w)) w$p else unname(w["p"])                 # fixest returns a named vector when print = FALSE
+  b <- coef(m)[pr]; V <- vcov(m)[pr, pr, drop = FALSE]          # joint Wald test, computed directly
+  st <- tryCatch(as.numeric(t(b) %*% solve(V, b)), error = function(e) NA_real_)
+  wp <- pchisq(st, df = length(pr), lower.tail = FALSE)
   data.table(outcome = Y17[i], pre_periods = length(pr), wald_p = signif(wp, 2)) }))
 print(pre)                                                                                       ## LOOK -- p > 0.10 = no pre-trend
 
 ## dose: by size of the first award relative to assets (NCUA grants are small; ECIP is large)
 yr_d <- merge(first_sup, cr[, .(cu_number, year = as.integer((qidx - 1L) %/% 4L), assets_tot, qidx)][qidx %% 4L == 0L],
               by.x = c("cu_number", "first_year"), by.y = c("cu_number", "year"))
-yr_d[, dose := fcase(dollars_total / assets_tot >= 0.01, "1%+ of assets", dollars_total / assets_tot >= 0.001, "0.1-1%",
+yr_d[, dose := fcase(dollars_first / assets_tot >= 0.01, "1%+ of assets", dollars_first / assets_tot >= 0.001, "0.1-1%",
                      default = "under 0.1%")]
 print(yr_d[, .N, by = .(first_family, dose)][order(first_family, dose)])                          ## LOOK -- how big is the money?
 ES <- merge(ES, yr_d[, .(cu_number, dose)], by = "cu_number", all.x = TRUE)
