@@ -1,0 +1,354 @@
+###############################################################################
+# rq17.R  --  RQ17: Does federal community-development support help credit unions
+#             expand into, or start up in, underserved rural areas?
+#
+# Rural Credit Unions Study | ROAD Act Sec. 909 | NCUA OCE
+#
+# THE QUESTION
+#   Do CDFI certification, CDFI Fund awards (Financial Assistance, Technical Assistance,
+#   Rapid Response, ECIP) and NCUA community-development grants (CDRLF) go with more
+#   rural offices, entry into unserved counties, start-ups that last and recovery from
+#   difficulty? And does the money reach the places the study found under-served?
+#
+# FOUR HYPOTHESES
+#   H4 targeting  : does support reach rural credit unions and the gap counties?   (17.3)
+#   H1 expansion  : after first support, do credit unions add rural offices and enter
+#                   counties nobody served, compared with similar credit unions?     (17.4, 17.5)
+#   H2 start-ups  : do new charters with early support last longer?                  (17.6)
+#   H3 recovery   : do rural credit unions in difficulty recover more with support?  (17.7)
+#   All associations. The strongest check is 17.5: CDRLF applicants that were funded vs
+#   applicants that were not (needs CURE's applicant list).
+#
+# BLOCKS
+#   17.0  set-up and the input files (four saved by hand, once)
+#   17.1  read the support files
+#   17.2  match recipients to charter numbers (name + state), with a hand-review file
+#   17.3  H4: who gets support -- rural share, gap counties, dollars
+#   17.4  H1: year-end office panel and the event study (heterogeneity-robust, Sun-Abraham)
+#   17.5  H1: funded vs unfunded CDRLF applicants (if the applicant list is available)
+#   17.6  H2: new charters with and without early support
+#   17.7  H3: recovery from difficulty with and without support
+#   17.8  slide numbers and files
+#
+# REQUIRES  M0_setup.R, 2_rural_counties.R (county), 3_callreport.R (cr), maps.R through its
+#           base-geometry block (sites, dl, CACHE_DIR). For 17.6 / 17.7: rq14 and rq16 outputs
+#           (rq14_B_new_charters.csv, rq16_difficulty_episodes.csv). Optional for 17.3:
+#           output/rq11_12_support/focus_counties.csv.
+#           Packages: data.table, fixest, haven, readxl.
+#           No variable named `q` or `first_q`.
+###############################################################################
+
+suppressPackageStartupMessages({ library(data.table); library(fixest) })
+stopifnot("run M0_setup.R, 2_rural_counties.R, 3_callreport.R and maps.R (base geometry) first" =
+            exists("cr") && exists("sites") && exists("county") && exists("CACHE_DIR"))
+setDT(cr); setDT(sites); setDT(county)
+OUT17 <- file.path(OUT_DIR, "rq17"); dir.create(OUT17, recursive = TRUE, showWarnings = FALSE)
+IN17  <- file.path(CACHE_DIR, "rq17"); dir.create(IN17, recursive = TRUE, showWarnings = FALSE)
+TERR  <- c("60", "66", "69", "72", "78")
+rural_f <- county[rural24 == 1L & !substr(fips, 1, 2) %in% TERR, fips]
+YEARS <- 2012:2025                                   # office data complete from 2012Q2; year-end panel
+cat("Rural counties:", length(rural_f), "| input folder:", IN17, "\n")                         ## LOOK -- 1,556
+
+## THE INPUT FILES (save each once in the folder printed above; .xlsx or .csv both work)
+##   cdfi_certified.*  CDFI Fund "List of Certified CDFIs" (cdfifund.gov > CDFI Certification).
+##                     Needs organisation name, state and type (keep all rows; the script picks credit unions).
+##   cdfi_awards.*     CDFI Fund searchable awards database, all programs, all years (export to Excel).
+##                     Needs organisation name, state, program, award year, award amount.
+##   ecip_awards.*     Treasury ECIP investment list (home.treasury.gov > ECIP). Name, state, amount.
+##   cdrlf_awards.csv  NCUA CDRLF grants and loans, compiled from CURE's records (or the press releases):
+##                     columns charter_number, year, program (grant / loan), category, amount, awarded (1 / 0).
+##                     Rows with awarded = 0 are applicants that were NOT funded (needed for 17.5).
+##                     If charter_number is blank, give cu_name and state instead.
+## Missing files are skipped with a note; the script runs on whatever is there.
+TEMPLATE <- file.path(IN17, "cdrlf_awards_TEMPLATE.csv")
+if (!file.exists(TEMPLATE)) fwrite(data.table(charter_number = c(12345L, 23456L), cu_name = "", state = "",
+                                              year = 2024L, program = c("grant", "grant"), category = "Underserved Outreach",
+                                              amount = c(25000, 0), awarded = c(1L, 0L)), TEMPLATE)
+print(data.table(file = list.files(IN17)))                                                       ## LOOK -- which inputs are present
+
+## ---- 17.1  read the support files ----------------------------------------------------------
+read_any <- function(stem) {
+  f <- list.files(IN17, paste0("^", stem, "\\.(xlsx|xls|csv)$"), full.names = TRUE, ignore.case = TRUE)[1]
+  if (is.na(f)) { cat("  not found:", stem, "-- skipped\n"); return(NULL) }
+  x <- if (grepl("\\.xlsx?$", f, ignore.case = TRUE)) as.data.table(readxl::read_excel(f, guess_max = 20000))
+       else fread(f, colClasses = "character", showProgress = FALSE)
+  setnames(x, make.names(tolower(trimws(names(x))), unique = TRUE))
+  cat("  read", basename(f), ":", nrow(x), "rows |", paste(head(names(x), 12), collapse = ", "), "\n")
+  x
+}
+pick <- function(x, pattern, what) {                             # first column whose name matches
+  h <- grep(pattern, names(x), value = TRUE, ignore.case = TRUE)[1]
+  if (is.na(h)) stop("No ", what, " column (pattern '", pattern, "'). Columns: ", paste(names(x), collapse = ", "))
+  h
+}
+money <- function(v) suppressWarnings(as.numeric(gsub("[$,]", "", as.character(v))))
+
+cert <- read_any("cdfi_certified")
+if (!is.null(cert)) {
+  tcol <- grep("type|institution", names(cert), value = TRUE)[1]            # type column if the list has one
+  cert <- cert[, .(name = get(pick(cert, "name|organi", "name")), state = get(pick(cert, "^state|st$", "state")),
+                   type = if (is.na(tcol)) NA_character_ else get(tcol))]
+  cert <- cert[grepl("credit union", fcoalesce(type, name), ignore.case = TRUE) |
+               grepl("CREDIT UNION|\\bFCU\\b", toupper(name))][, source := "CDFI certified"]
+  cat("Certified CDFI credit unions:", nrow(cert), "\n")                                       ## LOOK -- about 446 (Jan 2026)
+}
+awd <- read_any("cdfi_awards")
+if (!is.null(awd)) {
+  awd <- awd[, .(name = get(pick(awd, "name|organi|awardee|recipient", "name")), state = get(pick(awd, "^state|st$", "state")),
+                 program = get(pick(awd, "program", "program")), year = as.integer(gsub("\\D", "", get(pick(awd, "year|fy|round", "year")))),
+                 amount = money(get(pick(awd, "amount|award\\.?\\$|total", "amount"))),
+                 type = if (any(grepl("type", names(awd)))) get(pick(awd, "type", "type")) else NA_character_)]
+  awd[, source := "CDFI Fund award"]
+  print(awd[, .(awards = .N, dollars_m = round(sum(amount, na.rm = TRUE) / 1e6, 1)), by = program][order(-awards)])   ## LOOK -- programs present
+}
+ecip <- read_any("ecip_awards")
+if (!is.null(ecip)) {
+  ecip <- ecip[, .(name = get(pick(ecip, "name|recipient|institution", "name")), state = get(pick(ecip, "^state|st$", "state")),
+                   amount = money(get(pick(ecip, "amount|investment", "amount"))))][, `:=`(year = 2022L, program = "ECIP", source = "ECIP")]
+  cat("ECIP recipients:", nrow(ecip), "| $bn:", round(sum(ecip$amount, na.rm = TRUE) / 1e9, 2), "\n")   ## LOOK
+}
+cdr <- read_any("cdrlf_awards")
+if (!is.null(cdr)) {
+  cdr[, `:=`(charter_number = suppressWarnings(as.integer(charter_number)), year = as.integer(year),
+             amount = money(amount), awarded = as.integer(fcoalesce(as.integer(awarded), 1L)))]
+  print(cdr[, .(rows = .N, funded = sum(awarded == 1L), not_funded = sum(awarded == 0L),
+                dollars_m = round(sum(amount[awarded == 1L], na.rm = TRUE) / 1e6, 2)), by = year][order(year)])   ## LOOK -- by round
+}
+
+## ---- 17.2  match recipients to charter numbers -----------------------------------------------
+## Names come from the Call Report panel (latest name per charter). Match on cleaned name + state;
+## keep unique matches only; everything else goes to a review file. Put hand-checked answers in
+## rq17_manual_matches.csv (source, name, state, cu_number) and re-run this block.
+hdr <- names(haven::read_dta(PANEL_FILE, n_max = 0))
+ncol <- grep("^(cu_name|cuname|name)$", hdr, value = TRUE, ignore.case = TRUE)[1]
+stopifnot("no credit union name field in the panel" = !is.na(ncol))
+nm <- as.data.table(haven::zap_labels(haven::read_dta(PANEL_FILE, col_select = tidyselect::all_of(c("cu_number", "year", "quarter", "state_code", ncol)))))
+setnames(nm, ncol, "cu_name")
+nm <- nm[order(cu_number, -year, -quarter)][, .SD[1], by = cu_number]
+ST <- c("01"="AL","02"="AK","04"="AZ","05"="AR","06"="CA","08"="CO","09"="CT","10"="DE","11"="DC","12"="FL","13"="GA","15"="HI",
+        "16"="ID","17"="IL","18"="IN","19"="IA","20"="KS","21"="KY","22"="LA","23"="ME","24"="MD","25"="MA","26"="MI","27"="MN",
+        "28"="MS","29"="MO","30"="MT","31"="NE","32"="NV","33"="NH","34"="NJ","35"="NM","36"="NY","37"="NC","38"="ND","39"="OH",
+        "40"="OK","41"="OR","42"="PA","44"="RI","45"="SC","46"="SD","47"="TN","48"="TX","49"="UT","50"="VT","51"="VA","53"="WA",
+        "54"="WV","55"="WI","56"="WY","60"="AS","66"="GU","69"="MP","72"="PR","78"="VI")
+nm[, state := ST[sprintf("%02d", as.integer(state_code))]]
+norm_cu <- function(x) {
+  x <- toupper(as.character(x)); x <- gsub("&", " AND ", x, fixed = TRUE); x <- gsub("[^A-Z0-9 ]", " ", x)
+  x <- gsub("\\bFEDERAL CREDIT UNION\\b|\\bFCU\\b", " FCU ", x); x <- gsub("\\bCREDIT UNION\\b|\\bCU\\b", " CU ", x)
+  x <- gsub("\\b(THE|INC|INCORPORATED)\\b", " ", x); gsub("\\s+", " ", trimws(x))
+}
+st2 <- function(s) { s <- toupper(trimws(as.character(s))); ab <- setNames(c(state.abb, "DC", "PR", "GU", "VI"),
+        toupper(c(state.name, "District of Columbia", "Puerto Rico", "Guam", "Virgin Islands"))); fifelse(nchar(s) == 2L, s, ab[s]) }
+nm[, key := paste(norm_cu(cu_name), state)]
+nm_u <- nm[, if (.N == 1L) .SD, by = key][, .(key, cu_number)]
+nm[, key2 := paste(sub(" (FCU|CU)$", "", norm_cu(cu_name)), state)]                      # second pass: drop the FCU / CU suffix
+nm_u2 <- nm[, if (.N == 1L) .SD, by = key2][, .(key2, cu_number)]
+
+ext <- rbindlist(list(if (!is.null(cert)) cert[, .(source, name, state)],
+                      if (!is.null(awd)) awd[, .(source, name, state)],
+                      if (!is.null(ecip)) ecip[, .(source, name, state)],
+                      if (!is.null(cdr)) cdr[is.na(charter_number) & nzchar(cu_name), .(source = "CDRLF", name = cu_name, state)]))
+ext <- unique(ext[, state := st2(state)])
+ext[, `:=`(key = paste(norm_cu(name), state), key2 = paste(sub(" (FCU|CU)$", "", norm_cu(name)), state))]
+ext <- merge(ext, nm_u, by = "key", all.x = TRUE)
+ext <- merge(ext, nm_u2[, .(key2, cu2 = cu_number)], by = "key2", all.x = TRUE)
+ext[is.na(cu_number), cu_number := cu2][, cu2 := NULL]
+man_f <- file.path(IN17, "rq17_manual_matches.csv")
+if (file.exists(man_f)) {
+  man <- fread(man_f, colClasses = "character")[, .(source, name, state = st2(state), cu_m = as.integer(cu_number))]
+  ext <- merge(ext, man, by = c("source", "name", "state"), all.x = TRUE)
+  ext[!is.na(cu_m), cu_number := cu_m][, cu_m := NULL]
+}
+## the CDFI awards file also lists banks, loan funds etc.: keep likely credit unions for the review file
+ext[, looks_cu := grepl("CREDIT UNION|\\bFCU\\b|\\bCU\\b", toupper(name))]
+print(ext[, .(names = .N, likely_cu = sum(looks_cu), matched = sum(!is.na(cu_number)),
+              likely_cu_unmatched = sum(looks_cu & is.na(cu_number))), by = source])           ## LOOK -- aim for 90%+ of likely CUs matched
+fwrite(ext[looks_cu & is.na(cu_number), .(source, name, state)][order(source, state, name)],
+       file.path(OUT17, "rq17_unmatched_for_review.csv"))
+cat("Unmatched credit-union names written to rq17_unmatched_for_review.csv -- add answers to rq17_manual_matches.csv\n")
+
+## ---- 17.2b  one support panel: credit union x year -----------------------------------------
+mk <- function(d, prog) if (is.null(d) || !nrow(d)) NULL else d
+sup <- rbindlist(list(
+  mk(if (!is.null(awd)) merge(awd[, .(name, state = st2(state), year, program, amount)], ext[source == "CDFI Fund award", .(name, state, cu_number)],
+                              by = c("name", "state"))[!is.na(cu_number), .(cu_number, year, family = "CDFI Fund", program, amount)]),
+  mk(if (!is.null(ecip)) merge(ecip[, .(name, state = st2(state), year, amount)], ext[source == "ECIP", .(name, state, cu_number)],
+                               by = c("name", "state"))[!is.na(cu_number), .(cu_number, year, family = "ECIP", program = "ECIP", amount)]),
+  mk(if (!is.null(cdr)) {
+       cc <- copy(cdr[awarded == 1L])
+       if (any(is.na(cc$charter_number))) {
+         cc <- merge(cc, ext[source == "CDRLF", .(cu_name = name, state, cu_x = cu_number)], by = c("cu_name", "state"), all.x = TRUE)
+         cc[is.na(charter_number), charter_number := cu_x]
+       }
+       cc[!is.na(charter_number), .(cu_number = charter_number, year, family = "NCUA CDRLF", program = paste("CDRLF", program), amount)] })
+), fill = TRUE)
+sup <- sup[!is.na(year)]
+cat("Support records matched:", nrow(sup), "| credit unions:", uniqueN(sup$cu_number), "\n")   ## LOOK
+print(sup[, .(records = .N, credit_unions = uniqueN(cu_number), dollars_m = round(sum(amount, na.rm = TRUE) / 1e6, 1),
+              first = min(year), last = max(year)), by = family])                                ## LOOK
+cert_cu <- if (!is.null(cert)) unique(ext[source == "CDFI certified" & !is.na(cu_number), cu_number]) else integer()
+first_sup <- sup[, .(first_year = min(year), first_family = family[which.min(year)], dollars_total = sum(amount, na.rm = TRUE)), by = cu_number]
+
+## ---- 17.3  H4: who gets support -----------------------------------------------------------
+## Latest year-end picture of every credit union (cr, $1m+), with support flags.
+QL <- max(cr$qidx)
+now <- cr[qidx == QL, .(cu_number, fips, rural, assets_tot, lid)]
+now[, `:=`(cdfi_cert = as.integer(cu_number %in% cert_cu), supported = as.integer(cu_number %in% first_sup$cu_number))]
+tgt <- now[, .(credit_unions = .N, rural_pct = round(100 * mean(rural), 1), lid_pct = round(100 * mean(lid), 1),
+               median_assets_m = round(median(assets_tot) / 1e6, 1)), by = .(group = fcase(supported == 1L, "Received an award since 2010",
+                                                                                         cdfi_cert == 1L, "CDFI-certified, no award matched",
+                                                                                         default = "Neither"))]
+print(tgt)                                                                                       ## LOOK -- is the rural share higher or lower than 'Neither'?
+print(now[, .(credit_unions = .N, cdfi_cert_pct = round(100 * mean(cdfi_cert), 1), supported_pct = round(100 * mean(supported), 1)),
+          by = .(rural)][order(rural)])                                                          ## LOOK -- H4: rural vs non-rural reach
+dol <- merge(sup, cr[qidx == QL, .(cu_number, rural)], by = "cu_number", all.x = TRUE)
+print(dol[, .(dollars_m = round(sum(amount, na.rm = TRUE) / 1e6, 1)), by = .(family, rural)][,
+          rural_share_pct := round(100 * dollars_m / sum(dollars_m), 1), by = family][order(family, rural)])   ## LOOK -- rural share of dollars
+
+## offices of supported credit unions in the study's gap counties
+fc_f <- file.path(OUT_DIR, "rq11_12_support", "focus_counties.csv")
+off_now <- unique(sites[qidx == QL & !is.na(fips), .(cu_number, fips)])
+nprov_now <- off_now[fips %in% rural_f, .(providers = uniqueN(cu_number)), by = fips]
+gap <- data.table(fips = rural_f)[, `:=`(single = as.integer(fips %in% nprov_now[providers == 1L, fips]))]
+if (file.exists(fc_f)) {
+  fc <- fread(fc_f, colClasses = c(county_fips = "character"))
+  gap <- merge(gap, fc[, .(fips = county_fips, focus_area)], by = "fips", all.x = TRUE)
+} else { cat("focus_counties.csv not found -- run RQ11_12_Support_Files.R for the focus-area split\n"); gap[, focus_area := NA_character_] }
+og <- merge(off_now[fips %in% rural_f], gap, by = "fips")
+og[, `:=`(supported = as.integer(cu_number %in% first_sup$cu_number), cdfi_cert = as.integer(cu_number %in% cert_cu))]
+print(og[, .(rural_counties = uniqueN(fips),
+             single_provider_counties = uniqueN(fips[single == 1L]),
+             focus_region_counties = uniqueN(fips[focus_area %in% c("Appalachia", "Lower Mississippi", "Georgia", "East Texas", "Far and dense")])),
+         by = .(group = fifelse(supported == 1L | cdfi_cert == 1L, "Supported or CDFI", "Other"))])   ## LOOK -- where their offices are
+
+## ---- 17.4  H1: expansion -- year-end office panel and event study -----------------------------
+## Outcomes per credit union and year (Q4):
+##   rural_cty  = rural counties where it has an office
+##   new_unserved = rural counties entered that year where NO credit union had an office the year before
+##   g_members, g_loans = growth (from cr)
+QQ <- data.table(year = YEARS, qidx = YEARS * 4L + 4L)
+pres <- unique(merge(sites[qidx %in% QQ$qidx & !is.na(fips), .(cu_number, fips, qidx)], QQ, by = "qidx")[, .(cu_number, fips, year)])
+pres_r <- pres[fips %in% rural_f]
+nprov_y <- pres_r[, .(providers = uniqueN(cu_number)), by = .(fips, year)]
+ent <- pres_r[, .(e_year = min(year)), by = .(cu_number, fips)][e_year > min(YEARS)]
+ent <- merge(ent, nprov_y[, .(fips, e_year = year + 1L, prev_providers = providers)], by = c("fips", "e_year"), all.x = TRUE)
+ent[is.na(prev_providers), prev_providers := 0L]
+yr <- cr[qidx %in% QQ$qidx, .(cu_number, year = as.integer((qidx - 1L) %/% 4L), assets_tot, lid, rural, g_members, g_loans, roa_pct, networth_pct)]
+yr <- merge(yr, pres_r[, .(rural_cty = uniqueN(fips)), by = .(cu_number, year)], by = c("cu_number", "year"), all.x = TRUE)
+yr <- merge(yr, ent[, .(new_rural = .N, new_unserved = sum(prev_providers == 0L)), by = .(cu_number, year = e_year)],
+            by = c("cu_number", "year"), all.x = TRUE)
+for (v in c("rural_cty", "new_rural", "new_unserved")) set(yr, which(is.na(yr[[v]])), v, 0L)
+yr <- merge(yr, first_sup[, .(cu_number, first_year)], by = "cu_number", all.x = TRUE)
+## cohorts: first support 2014+ (two pre-years of office data); earlier recipients are dropped from the event study
+yr[, cohort := fifelse(is.na(first_year), 10000L, as.integer(first_year))]
+ES <- yr[cohort >= 2014L]
+for (v in c("g_members", "g_loans")) set(ES, which(!is.finite(ES[[v]])), v, NA_real_)
+ES[, `:=`(g_members = pmin(pmax(g_members, -50), 50), g_loans = pmin(pmax(g_loans, -50), 50),
+          any_rural = as.integer(rural_cty > 0L), any_new_unserved = as.integer(new_unserved > 0L))]
+cat("Event-study panel:", nrow(ES), "credit-union years |", ES[cohort < 10000L, uniqueN(cu_number)], "supported,",
+    ES[cohort == 10000L, uniqueN(cu_number)], "never supported\n")                               ## LOOK
+print(ES[cohort < 10000L, .N, by = .(cohort)][order(cohort)])                                     ## LOOK -- cohort sizes
+
+## Sun-Abraham event study: effects by year relative to first support, never-supported as comparison,
+## credit union and year fixed effects, clustered by credit union. Two comparison pools:
+##   (a) all credit unions   (b) low-income designated credit unions only (closer peers)
+Y17 <- c(rural_cty = "Rural counties with an office", any_new_unserved = "Entered an unserved rural county (0/1)",
+         new_rural = "Rural counties entered", g_members = "Member growth, %", g_loans = "Loan growth, %")
+es_fit <- function(d) lapply(names(Y17), function(y) tryCatch(
+  feols(as.formula(paste(y, "~ sunab(cohort, year, ref.p = -1) | cu_number + year")), data = d, cluster = ~cu_number),
+  error = function(e) NULL))
+lid_ever <- yr[, .(lid_any = as.integer(any(lid == 1L))), by = cu_number]
+ES <- merge(ES, lid_ever, by = "cu_number")
+es_all <- es_fit(ES); es_lid <- es_fit(ES[lid_any == 1L])
+att <- rbindlist(lapply(seq_along(Y17), function(i) rbindlist(lapply(list(all = es_all[[i]], lid_only = es_lid[[i]]), function(m) {
+  if (is.null(m)) return(NULL)
+  a <- summary(m, agg = "ATT")$coeftable
+  data.table(outcome = Y17[i], estimate = round(a[1, 1], 3), se = round(a[1, 2], 3), p = signif(a[1, 4], 2), obs = nobs(m)) }), idcol = "pool")))
+print(att)                                                                                       ## LOOK -- H1 headline: average effect after first support
+if (!is.null(es_lid[[1]])) iplot(es_lid[[1]], main = "Rural counties with an office, by years from first support (LID pool)")   ## LOOK -- flat before 0?
+## pre-trend check: joint test that the pre-period effects are zero
+pre <- rbindlist(lapply(seq_along(Y17), function(i) { m <- es_lid[[i]]; if (is.null(m)) return(NULL)
+  ct <- coeftable(m); pr <- grep("year::-[2-9]", rownames(ct), value = TRUE)
+  if (!length(pr)) return(NULL)
+  w <- wald(m, keep = "^year::-([2-9]|1[0-9])$", print = FALSE)
+  data.table(outcome = Y17[i], pre_periods = length(pr), wald_p = signif(w$p, 2)) }))
+print(pre)                                                                                       ## LOOK -- p > 0.10 = no pre-trend
+
+## dose: by size of the first award relative to assets (NCUA grants are small; ECIP is large)
+yr_d <- merge(first_sup, cr[, .(cu_number, year = as.integer((qidx - 1L) %/% 4L), assets_tot, qidx)][qidx %% 4L == 0L],
+              by.x = c("cu_number", "first_year"), by.y = c("cu_number", "year"))
+yr_d[, dose := fcase(dollars_total / assets_tot >= 0.01, "1%+ of assets", dollars_total / assets_tot >= 0.001, "0.1-1%",
+                     default = "under 0.1%")]
+print(yr_d[, .N, by = .(first_family, dose)][order(first_family, dose)])                          ## LOOK -- how big is the money?
+ES <- merge(ES, yr_d[, .(cu_number, dose)], by = "cu_number", all.x = TRUE)
+dose_att <- rbindlist(lapply(c("under 0.1%", "0.1-1%", "1%+ of assets"), function(dz) {
+  d <- ES[lid_any == 1L & (cohort == 10000L | dose %in% dz)]
+  m <- tryCatch(feols(rural_cty ~ sunab(cohort, year, ref.p = -1) | cu_number + year, data = d, cluster = ~cu_number), error = function(e) NULL)
+  if (is.null(m)) return(NULL); a <- summary(m, agg = "ATT")$coeftable
+  data.table(dose = dz, supported = d[cohort < 10000L, uniqueN(cu_number)], estimate = round(a[1, 1], 3), se = round(a[1, 2], 3), p = signif(a[1, 4], 2)) }))
+print(dose_att)                                                                                  ## LOOK -- does a bigger dose go with more rural reach?
+
+## ---- 17.5  H1: funded vs unfunded CDRLF applicants -----------------------------------------
+## The cleanest comparison: both groups applied, so both wanted to expand. Change from the year
+## before the round to two years after, funded minus not funded, with round (year) effects.
+if (!is.null(cdr) && any(cdr$awarded == 0L)) {
+  ap <- cdr[!is.na(charter_number), .(awarded = max(awarded), category = category[1]), by = .(cu_number = charter_number, year)]
+  ch <- function(v, k) { a <- yr[, .(cu_number, year, val = get(v))]
+    merge(merge(ap, a[, .(cu_number, year = year + 1L, before = val)], by = c("cu_number", "year")),
+          a[, .(cu_number, year = year - k, after = val)], by = c("cu_number", "year"))[, .(cu_number, year, awarded, category, d = after - before)] }
+  app <- rbindlist(lapply(c(rural_cty = "rural_cty", g_members = "g_members"), function(v) {
+    d <- ch(v, 2L); if (nrow(d) < 20L) return(NULL)
+    m <- feols(d ~ awarded | year, data = d, cluster = ~cu_number)
+    data.table(outcome = v, funded = d[awarded == 1L, .N], not_funded = d[awarded == 0L, .N],
+               estimate = round(coef(m)["awarded"], 3), se = round(se(m)["awarded"], 3), p = signif(pvalue(m)["awarded"], 2)) }))
+  print(app)                                                                                     ## LOOK -- funded minus unfunded applicants
+  print(ch("rural_cty", 2L)[, .(applicants = .N, mean_change = round(mean(d, na.rm = TRUE), 2)), by = .(category, awarded)][order(category, -awarded)])   ## LOOK -- underserved outreach?
+} else { cat("No unfunded applicants in cdrlf_awards.csv -- 17.5 skipped (ask CURE for the applicant list)\n"); app <- NULL }
+
+## ---- 17.6  H2: new charters with and without early support ------------------------------------
+nc_f <- file.path(OUT_DIR, "rq14", "rq14_B_new_charters.csv")
+if (file.exists(nc_f)) {
+  nc <- fread(nc_f)
+  nc[, open_year := as.integer((first_rep - 1L) %/% 4L)]
+  nc <- merge(nc, sup[, .(cu_number, year)], by = "cu_number", all.x = TRUE, allow.cartesian = TRUE)
+  nc <- nc[, .(early_support = as.integer(any(!is.na(year) & year <= open_year[1] + 5L)),
+               alive_5y = alive_5y[1], alive_10y = alive_10y[1], rural = as.integer(rural24[1] %in% 1L)), by = cu_number]
+  nc[, cdfi_cert := as.integer(cu_number %in% cert_cu)]
+  st17 <- nc[!is.na(alive_5y), .(start_ups = .N, still_open_5y_pct = round(100 * mean(alive_5y), 1)), by = .(early_support)]
+  print(st17)                                                                                    ## LOOK -- H2 (descriptive; few cases)
+  print(nc[rural == 1L, .(rural_start_ups = .N, with_early_support = sum(early_support), cdfi_now = sum(cdfi_cert))])   ## LOOK
+} else { cat("rq14_B_new_charters.csv not found -- run rq14.R first\n"); st17 <- NULL }
+
+## ---- 17.7  H3: recovery with and without support --------------------------------------------
+ep_f <- file.path(OUT_DIR, "rq16", "rq16_difficulty_episodes.csv")
+if (file.exists(ep_f)) {
+  ep <- fread(ep_f)
+  ep[, y0 := as.integer((t0 - 1L) %/% 4L)]
+  s_win <- merge(ep[, .(cu_number, y0)], sup[, .(cu_number, year)], by = "cu_number", allow.cartesian = TRUE)[
+             year >= y0 - 1L & year <= y0 + 2L, .(support_in_window = 1L), by = cu_number]
+  ep <- merge(ep, s_win, by = "cu_number", all.x = TRUE)
+  ep[, `:=`(support_in_window = fcoalesce(support_in_window, 0L), cdfi_cert = as.integer(cu_number %in% cert_cu),
+            recovered = as.integer(status3 == "Recovered"))]
+  rc17 <- ep[!is.na(status3), .(episodes = .N, recovered_pct = round(100 * mean(recovered), 1),
+                                exited_pct = round(100 * mean(status3 == "Exited"), 1)), by = support_in_window]
+  print(rc17)                                                                                    ## LOOK -- H3: recovery with / without support
+  if (ep[!is.na(status3), sum(support_in_window)] >= 10L) {
+    m17 <- feglm(recovered ~ support_in_window + c_memgrow + c_large + c_lid + c_undercap | year0, data = ep[!is.na(status3)],
+                 family = binomial, cluster = ~cu_number)
+    print(round(exp(coef(m17)), 2)); print(signif(pvalue(m17), 2))                                ## LOOK -- odds of recovery
+  } else cat("Fewer than 10 supported episodes -- descriptive only\n")
+} else { cat("rq16_difficulty_episodes.csv not found -- run rq16.R first\n"); rc17 <- NULL }
+
+## ---- 17.8  slide numbers and files -------------------------------------------------------------
+cat("\n==== RQ17 SLIDE NUMBERS ====\n")
+print(tgt); print(att); print(dose_att)
+if (!is.null(app)) print(app)
+if (!is.null(st17)) print(st17)
+if (!is.null(rc17)) print(rc17)
+fwrite(ext, file.path(OUT17, "rq17_name_matches.csv"));      fwrite(sup, file.path(OUT17, "rq17_support_records.csv"))
+fwrite(first_sup, file.path(OUT17, "rq17_first_support.csv")); fwrite(tgt, file.path(OUT17, "rq17_targeting.csv"))
+fwrite(att, file.path(OUT17, "rq17_event_study_att.csv"));    fwrite(dose_att, file.path(OUT17, "rq17_dose.csv"))
+if (exists("pre") && !is.null(pre)) fwrite(pre, file.path(OUT17, "rq17_pretrend.csv"))
+if (!is.null(app))  fwrite(app,  file.path(OUT17, "rq17_applicants.csv"))
+if (!is.null(st17)) fwrite(st17, file.path(OUT17, "rq17_startups.csv"))
+if (!is.null(rc17)) fwrite(rc17, file.path(OUT17, "rq17_recovery.csv"))
+cat("RQ17 files written to", OUT17, "\n")
