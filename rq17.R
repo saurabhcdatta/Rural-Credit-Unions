@@ -428,14 +428,13 @@ att <- rbindlist(lapply(seq_along(Y17), function(i) rbindlist(lapply(list(all = 
 print(att)                                                                                       ## LOOK -- H1 headline: average effect after first support
 if (!is.null(es_lid[[1]])) iplot(es_lid[[1]], main = "Rural counties with an office, by years from first support (LID pool)")   ## LOOK -- flat before 0?
 ## pre-trend check: joint test that the pre-period effects are zero
+## (Sun-Abraham keeps one coefficient per cohort x year; fixest's aggregate() averages the pre-period
+##  ones -- years -2 to -8 before first support -- with the right standard error. A flat pre-trend = average near 0.)
 pre <- rbindlist(lapply(seq_along(Y17), function(i) { m <- es_lid[[i]]; if (is.null(m)) return(NULL)
-  ct <- coeftable(m); pr <- grep("year::-[2-9]", rownames(ct), value = TRUE)
-  if (!length(pr)) return(NULL)
-  b <- coef(m)[pr]; V <- vcov(m)[pr, pr, drop = FALSE]          # joint Wald test, computed directly
-  st <- tryCatch(as.numeric(t(b) %*% solve(V, b)), error = function(e) NA_real_)
-  wp <- pchisq(st, df = length(pr), lower.tail = FALSE)
-  data.table(outcome = Y17[i], pre_periods = length(pr), wald_p = signif(wp, 2)) }))
-print(pre)                                                                                       ## LOOK -- p > 0.10 = no pre-trend
+  a <- tryCatch(aggregate(m, c("pre" = "year::-([2-9]|1[0-9]):cohort")), error = function(e) NULL)
+  if (is.null(a)) return(NULL)
+  data.table(outcome = Y17[i], avg_pre_effect = round(a[1, 1], 3), se = round(a[1, 2], 3), p = signif(a[1, 4], 2)) }))
+print(pre)                                                                                       ## LOOK -- p > 0.10 = no pre-trend (average pre-period effect ~0)
 
 ## dose: by size of the first award relative to assets (NCUA grants are small; ECIP is large)
 yr_d <- merge(first_sup, cr[, .(cu_number, year = as.integer((qidx - 1L) %/% 4L), assets_tot, qidx)][qidx %% 4L == 0L],
