@@ -326,22 +326,51 @@ worst <- function(x, bad_high) { q <- quantile(x, c(1/3, 2/3), na.rm = TRUE); if
 fc[, n_worst := rowSums(cbind(worst(broadband, FALSE), worst(no_car, TRUE), worst(poverty, TRUE)), na.rm = TRUE)]
 fc[, `:=`(high_need = as.integer(no_office == 1L & n_worst >= 2L), far_dense = as.integer(county_fips %in% fd$fips))]
 
-## Appalachia: the Appalachian Regional Commission's county list, saved once by hand from
-## https://www.arc.gov/appalachian-counties-served-by-arc/  as  data/raw/arc_counties.xlsx (or .csv)
-arc_f <- list.files(CACHE_DIR, "^arc_counties\\.(xlsx|csv)$", full.names = TRUE)[1]
-if (is.na(arc_f)) {
-  cat("*** arc_counties.xlsx not found in", CACHE_DIR, "-- Appalachian counties will show as 'Other' until you save it.\n")
-  arc <- character()
-} else {
-  ax <- if (grepl("xlsx$", arc_f)) as.data.table(readxl::read_excel(arc_f)) else fread(arc_f, colClasses = "character")
-  fcol <- grep("fips", names(ax), ignore.case = TRUE, value = TRUE)[1]
-  if (is.na(fcol)) stop("No FIPS column in the ARC file. Columns are: ", paste(names(ax), collapse = ", "))
-  arc <- sprintf("%05d", as.integer(ax[[fcol]]))
-  cat("ARC counties read:", length(arc), "(expect about 423)\n")                              ## LOOK
-}
+## county centres and names (Census): used for East Texas and to match the ARC list by name
 co_file <- dl("https://www2.census.gov/geo/docs/reference/cenpop2020/county/CenPop2020_Mean_CO.txt",
               file.path(CACHE_DIR, "CenPop2020_Mean_CO.txt"))
-cen <- fread(co_file, colClasses = "character")[, .(county_fips = paste0(STATEFP, COUNTYFP), lon = as.numeric(LONGITUDE))]
+cen_all <- fread(co_file, colClasses = "character")
+cen <- cen_all[, .(county_fips = paste0(STATEFP, COUNTYFP), lon = as.numeric(LONGITUDE))]
+
+## Appalachia: the Appalachian Regional Commission's list of 423 counties.
+## Downloaded from ARC (https://arc.gov/appalachian-counties-served-by-arc/) into data/raw the first time.
+## If the download is blocked, open that page, click the Excel link, and save the file in data/raw
+## as arc_counties.xlsx -- the block then reads it from there.
+arc_f <- list.files(CACHE_DIR, "^arc_counties\\.(xlsx|csv)$", full.names = TRUE)[1]
+if (is.na(arc_f)) {
+  arc_f <- file.path(CACHE_DIR, "arc_counties.xlsx")
+  ok <- tryCatch({ download.file("https://arc.gov/wp-content/uploads/2021/11/Appalachian-Counties-Served-by-ARC_2021.xlsx",
+                                 arc_f, mode = "wb", quiet = TRUE); TRUE }, error = function(e) FALSE, warning = function(w) FALSE)
+  if (!ok || !file.exists(arc_f) || file.size(arc_f) < 5000) { if (file.exists(arc_f)) file.remove(arc_f); arc_f <- NA_character_ }
+}
+arc <- character()
+if (is.na(arc_f)) {
+  cat("*** ARC list not downloaded and not in", CACHE_DIR, "-- save it by hand as arc_counties.xlsx (see note above).\n")
+} else {
+  ## the sheet may have title rows above the header: find the first row with a 'county' cell
+  raw <- if (grepl("xlsx$", arc_f)) as.data.table(readxl::read_excel(arc_f, col_names = FALSE, col_types = "text", .name_repair = "minimal")) else
+           fread(arc_f, header = FALSE, colClasses = "character")
+  hr <- which(apply(head(raw, 30), 1, function(r) any(grepl("county", r, ignore.case = TRUE))))[1]
+  if (is.na(hr)) hr <- 1L
+  ax <- raw[(hr + 1L):.N]; setnames(ax, make.unique(tolower(trimws(as.character(unlist(raw[hr]))))))
+  print(head(ax, 3))                                                                           ## LOOK -- what the ARC columns are
+  fcol <- grep("fips", names(ax), value = TRUE)[1]
+  if (!is.na(fcol)) {                                         # route 1: a FIPS column
+    arc <- sprintf("%05d", as.integer(gsub("\\D", "", ax[[fcol]])))
+  } else {                                                    # route 2: match state + county name to Census names
+    scol <- grep("^state", names(ax), value = TRUE)[1]; ccol <- grep("county", names(ax), value = TRUE)[1]
+    nm <- function(x) gsub("[^a-z]", "", gsub(" (county|city|parish|borough)$", "", tolower(trimws(x))))
+    key_cen <- cen_all[, .(county_fips = paste0(STATEFP, COUNTYFP), k = paste(tolower(STNAME), nm(COUNAME)))]
+    st_full <- setNames(tolower(state.name), state.abb)       # ARC may give "KY" or "Kentucky"
+    s <- tolower(trimws(ax[[scol]])); s <- ifelse(toupper(s) %in% state.abb, st_full[toupper(s)], s)
+    ax[, k := paste(s, nm(get(ccol)))]
+    ax <- merge(ax, key_cen, by = "k", all.x = TRUE)
+    if (any(is.na(ax$county_fips))) { cat("ARC names not matched to a FIPS code:\n"); print(ax[is.na(county_fips), c(scol, ccol), with = FALSE]) }  ## LOOK
+    arc <- ax[!is.na(county_fips), county_fips]
+  }
+  arc <- unique(arc[!grepl("NA", arc)])
+  cat("ARC counties read:", length(arc), "(expect 423) from", basename(arc_f), "\n")           ## LOOK
+}
 fc <- merge(fc, cen, by = "county_fips", all.x = TRUE)
 st2 <- substr(fc$county_fips, 1, 2)
 fc[, region := fcase(high_need == 0L, "",
