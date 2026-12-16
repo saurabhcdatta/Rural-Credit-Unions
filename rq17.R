@@ -20,7 +20,8 @@
 #   applicants that were not (needs CURE's applicant list).
 #
 # BLOCKS
-#   17.0  set-up and the input files (four saved by hand, once)
+#   17.0  set-up and the input files
+#   17.0b download the public files (certified CDFIs, CDFI Fund awards, ECIP); CDRLF from CURE
 #   17.1  read the support files
 #   17.2  match recipients to charter numbers (name + state), with a hand-review file
 #   17.3  H4: who gets support -- rural share, gap counties, dollars
@@ -49,7 +50,7 @@ rural_f <- county[rural24 == 1L & !substr(fips, 1, 2) %in% TERR, fips]
 YEARS <- 2012:2025                                   # office data complete from 2012Q2; year-end panel
 cat("Rural counties:", length(rural_f), "| input folder:", IN17, "\n")                         ## LOOK -- 1,556
 
-## THE INPUT FILES (save each once in the folder printed above; .xlsx or .csv both work)
+## THE INPUT FILES (17.0b downloads the first three; .xlsx or .csv both work if saved by hand)
 ##   cdfi_certified.*  CDFI Fund "List of Certified CDFIs" (cdfifund.gov > CDFI Certification).
 ##                     Needs organisation name, state and type (keep all rows; the script picks credit unions).
 ##   cdfi_awards.*     CDFI Fund searchable awards database, all programs, all years (export to Excel).
@@ -65,6 +66,144 @@ if (!file.exists(TEMPLATE)) fwrite(data.table(charter_number = c(12345L, 23456L)
                                               year = 2024L, program = c("grant", "grant"), category = "Underserved Outreach",
                                               amount = c(25000, 0), awarded = c(1L, 0L)), TEMPLATE)
 print(data.table(file = list.files(IN17)))                                                       ## LOOK -- which inputs are present
+if (!length(setdiff(list.files(IN17), basename(TEMPLATE))))
+  cat("*** No support files yet. Save them in", IN17, "before running 17.1 (see the list above).\n")
+
+## ---- 17.0b  download the public files (skips any already in the folder) ----------------------
+## The CDFI Fund pages change their file names monthly, so the script reads each page and finds
+## the current link. If the agency proxy blocks a download, it prints the page to open in Edge
+## and the file name to save it under; then re-run this block.
+grab <- function(url, dest) {
+  ok <- tryCatch({ download.file(url, dest, mode = "wb", quiet = TRUE, method = "curl"); TRUE },
+                 error = function(e) FALSE, warning = function(w) file.exists(dest))
+  isTRUE(ok) && file.exists(dest) && file.size(dest) > 500
+}
+page_links <- function(url) {                          # every link on a web page, as full addresses
+  tmp <- tempfile(fileext = ".html")
+  if (!grab(url, tmp)) return(character())
+  h <- paste(readLines(tmp, warn = FALSE, encoding = "UTF-8"), collapse = " ")
+  l <- gsub('^href="|"$', "", regmatches(h, gregexpr('href="[^"]+"', h))[[1]])
+  l <- gsub("&amp;", "&", l, fixed = TRUE)
+  ifelse(startsWith(l, "http"), l, paste0("https://www.cdfifund.gov", ifelse(startsWith(l, "/"), "", "/"), l))
+}
+is_xlsx <- function(f) file.exists(f) && identical(readBin(f, "raw", 2L), as.raw(c(0x50, 0x4b)))   # zip magic "PK"
+have <- function(stem) length(list.files(IN17, paste0("^", stem, "\\.(xlsx|xls|csv)$"), ignore.case = TRUE)) > 0
+
+## (1) list of certified CDFIs (monthly Excel file)
+CERT_PAGE <- "https://www.cdfifund.gov/programs-training/certification/cdfi/"
+if (!have("cdfi_certified")) {
+  u <- grep("cert.*list.*\\.xlsx$|certified.*\\.xlsx$", page_links(CERT_PAGE), ignore.case = TRUE, value = TRUE)[1]
+  if (is.na(u)) u <- "https://www.cdfifund.gov/sites/default/files/100/CDFI-Cert-List-Manual-11-16-2026.xlsx"   # Nov 2026 file
+  f <- file.path(IN17, "cdfi_certified.xlsx")
+  if (grab(u, f) && is_xlsx(f)) cat("  downloaded certified CDFI list:", basename(u), "\n") else {
+    if (file.exists(f)) file.remove(f)
+    cat("  BLOCKED: open", CERT_PAGE, "in Edge, click 'List of Currently Certified CDFIs',\n    save it as", f, "\n") }
+}
+## (2) CDFI Fund awards database ("Download CSV" under the table: all programs, all years)
+AWD_PAGE <- "https://www.cdfifund.gov/awards/state-awards"
+if (!have("cdfi_awards")) {
+  u <- grep("csv|export", page_links(AWD_PAGE), ignore.case = TRUE, value = TRUE)[1]
+  f <- file.path(IN17, "cdfi_awards.csv")
+  ok <- !is.na(u) && grab(u, f) && grepl("awardee|program", readLines(f, n = 1L, warn = FALSE), ignore.case = TRUE)
+  if (ok) cat("  downloaded CDFI Fund awards:", length(readLines(f, warn = FALSE)) - 1L, "rows\n") else {
+    if (file.exists(f)) file.remove(f)
+    cat("  BLOCKED or no CSV link found: open", AWD_PAGE, "in Edge, leave the filters empty,\n",
+        "   click 'Download CSV' under the table and save it as", f, "\n") }
+}
+## (3) ECIP: Treasury publishes the participant list only as a PDF, and it is a closed 2022 programme,
+##     so its 82 credit unions are written out here (Treasury, ECIP Participant List 2025; amounts in $).
+##     The full PDF is saved alongside for checking.
+if (!have("ecip_awards")) {
+  try(grab("https://home.treasury.gov/system/files/136/ECIP-Participant-List-2025.pdf", file.path(IN17, "ECIP-Participant-List-2025.pdf")), silent = TRUE)
+  ecip_tab <- fread(text = "state|city|name|type|amount
+AL|Dothan|Five Star Credit Union|CDFI|50000000
+AK|Ketchikan|Tongass Federal Credit Union|CDFI|10000000
+AZ|Yuma|Avenir Financial Federal Credit Union|CDFI & MDI|60000000
+AZ|Casa Grande|First American Credit Union|CDFI|1383000
+AZ|Tucson|Pyramid Federal Credit Union|CDFI|3000000
+CA|Los Angeles|Episcopal Community Federal Credit Union|CDFI & MDI|38000
+CA|Downey|Financial Partners Credit Union|CDFI|35000000
+CA|Merced|MERCO Credit Union|CDFI|3500000
+CA|San Francisco|Northeast Community Federal Credit Union|CDFI & MDI|1500000
+CA|Santa Ana|Orange County's Credit Union|CDFI|35000000
+CA|Los Angeles|USC Credit Union|CDFI & MDI|8000000
+CT|Cos Cob|Members Credit Union, Inc.|CDFI|690000
+DC|Washington|DC Federal Credit Union|CDFI & MDI|922000
+FL|Tampa|GTE Federal Credit Union|CDFI|42000000
+FL|Tampa|Suncoast Credit Union|CDFI|175000000
+GU|Hagatna|Community First Guam Federal Credit Union|CDFI & MDI|10000000
+HI|Lihue|Kauai Federal Credit Union|CDFI & MDI|4000000
+ID|Meridian|Clarity Credit Union|CDFI|2305000
+ID|Lewiston|Lewis Clark Credit Union|CDFI|4900000
+IL|Rantoul|Community Plus Federal Credit Union|CDFI|461000
+IL|Chicago|South Side Community Federal Credit Union|CDFI & MDI|200000
+IN|Marion|Afena Federal Credit Union|CDFI|2800000
+KY|Louisville|Park Community Credit Union|CDFI|122500000
+LA|Shreveport|ANECA Federal Credit Union|CDFI|7375000
+LA|Springhill|Carter Federal Credit Union|CDFI|12250000
+LA|West Monroe|Centric Federal Credit Union|CDFI|4900000
+LA|Baton Rouge|Essential Federal Credit Union|CDFI|2500000
+LA|Baton Rouge|Neighbors Federal Credit Union|CDFI|35000000
+LA|Lake Charles|Southwest Louisiana Credit Union|CDFI|3500000
+LA|Metairie|The New Orleans Firemen's Federal Credit Union|CDFI|7000000
+MD|Baltimore|Securityplus Federal Credit Union|MDI|4600000
+MD|Germantown|SkyPoint Federal Credit Union|CDFI|7000000
+MA|Pittsfield|Greylock Federal Credit Union|CDFI|23000000
+MA|Littleton|Workers Federal Credit Union|CDFI|150000000
+MI|Burton|ELGA Credit Union|CDFI|173000000
+MI|Brighton|Lake Trust Credit Union|CDFI|23047000
+MI|Detroit|One Detroit Credit Union|CDFI & MDI|922000
+MI|Holly|Security Credit Union|CDFI|7000000
+MI|Livonia|Zeal Credit Union|CDFI|5000000
+MS|Jackson|Hope Federal Credit Union|CDFI & MDI|92569000
+MO|Kansas City|Holy Rosary Credit Union|CDFI & MDI|1000000
+MT|Missoula|Clearwater Federal Credit Union|CDFI|16800000
+NJ|Hackensack|1st Bergen Federal Credit Union|CDFI & MDI|1330000
+NY|Ithaca|Alternatives Federal Credit Union|CDFI|6000000
+NY|Rochester|Genesee Co-op Federal Credit Union|CDFI|2000000
+NY|Middletown|Heritage Financial Credit Union|CDFI|25000000
+NY|New York|Lower East Side People's Federal Credit Union|CDFI & MDI|7000000
+NY|Bronx|New Covenant Dominion Federal Credit Union|CDFI & MDI|148000
+NY|Lakewood|Southern Chautauqua Federal Credit Union|CDFI|4900000
+NY|Syracuse|Syracuse Cooperative Federal Credit Union|CDFI & MDI|700000
+NC|Durham|Latino Community Credit Union|CDFI & MDI|99436000
+NC|Raleigh|Local Government Federal Credit Union|CDFI|52500000
+NC|Jacksonville|Marine Federal Credit Union|CDFI|9680000
+NC|Durham|Self-Help Credit Union|CDFI & MDI|243000000
+NC|Durham|Self-Help Federal Credit Union|CDFI & MDI|250000000
+OH|Oak Harbor|Commodore Perry Federal Credit Union|CDFI|1260000
+OH|Toledo|Toledo Urban Federal Credit Union|CDFI & MDI|1000000
+OK|Ada|Arbuckle Federal Credit Union|CDFI|371000
+OR|Albany|Central Willamette Credit Union|CDFI|24500000
+OR|Portland|Consolidated Federal Credit Union|CDFI|24500000
+OR|Portland|Ironworkers USA Federal Credit Union|CDFI|1250000
+OR|Bend|Mid Oregon Federal Credit Union|CDFI|10000000
+OR|John Day|Old West Federal Credit Union|CDFI|9000000
+PA|Pittsburgh|Hill District Federal Credit Union|MDI|247000
+SD|Agency Village|Sisseton-Wahpeton Federal Credit Union|CDFI & MDI|1000000
+SC|Summerville|REV Federal Credit Union|CDFI|62593000
+TN|Jackson|Leaders Credit Union|CDFI|7500000
+TN|Memphis|Orion Federal Credit Union|CDFI|105000000
+TN|Chattanooga|Trust Federal Credit Union|CDFI|3500000
+TX|Amarillo|City Federal Credit Union|CDFI & MDI|8505000
+TX|Kerrville|Kerr County Federal Credit Union|CDFI|4609000
+TX|Houston|PrimeWay Federal Credit Union|MDI|28000000
+TX|San Antonio|River City Federal Credit Union|CDFI & MDI|14000000
+TX|McAllen|South Texas Federal Credit Union|MDI|500000
+TX|Houston|Texas Bay Credit Union|CDFI|5000000
+VA|Roanoke|Freedom First Federal Credit Union|CDFI|21000000
+VA|Petersburg|Peoples Advantage Federal Credit Union|CDFI|10000000
+WA|Bellingham|Industrial Credit Union of Whatcom County|CDFI|14000000
+WA|Hoquiam|Newrizons Federal Credit Union|CDFI|100000
+WA|Lacey|O Bee Credit Union|CDFI|10000000
+WA|Shelton|Peninsula Community Federal Credit Union|CDFI|4900000
+WA|Seattle|Seattle Metropolitan Credit Union|CDFI|46094000", sep = "|", quote = "")
+  fwrite(ecip_tab, file.path(IN17, "ecip_awards.csv"))
+  cat("  wrote ECIP credit unions:", nrow(ecip_tab), "| $bn:", round(sum(ecip_tab$amount) / 1e9, 2), "\n")   ## LOOK -- 82 credit unions
+}
+## (4) NCUA CDRLF: no public machine-readable file; CURE's records go in cdrlf_awards.csv (template above).
+if (!have("cdrlf_awards")) cat("  cdrlf_awards.csv not there yet -- ask CURE (template in the folder); the rest runs without it\n")
+print(data.table(file = list.files(IN17), kb = round(file.size(list.files(IN17, full.names = TRUE)) / 1024)))   ## LOOK -- what is now in the folder
 
 ## ---- 17.1  read the support files ----------------------------------------------------------
 read_any <- function(stem) {
@@ -147,6 +286,7 @@ ext <- rbindlist(list(if (!is.null(cert)) cert[, .(source, name, state)],
                       if (!is.null(awd)) awd[, .(source, name, state)],
                       if (!is.null(ecip)) ecip[, .(source, name, state)],
                       if (!is.null(cdr)) cdr[is.na(charter_number) & nzchar(cu_name), .(source = "CDRLF", name = cu_name, state)]))
+if (!nrow(ext)) stop("No support files found in ", IN17, ".\n  Save at least one of cdfi_certified, cdfi_awards, ecip_awards, cdrlf_awards there (see 17.0), then re-run from 17.1.")
 ext <- unique(ext[, state := st2(state)])
 ext[, `:=`(key = paste(norm_cu(name), state), key2 = paste(sub(" (FCU|CU)$", "", norm_cu(name)), state))]
 ext <- merge(ext, nm_u, by = "key", all.x = TRUE)
