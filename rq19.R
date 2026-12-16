@@ -250,7 +250,13 @@ cat("Observations:", nobs(m_cty2), "(vs", nobs(m_cty), "with growth)\n")
 ## ---- 19.11  files for maps 32-33 --------------------------------------------------------------
 ## (a) every rural county with no office at end-2024: predicted chance of a first office in 2025 + tier
 now25 <- copy(X[year == 2025])
-now25[, chance_pct := 100 * predict(m_cty, newdata = now25, type = "response")]
+## Use the AVERAGE year effect, not 2025's alone: a single year with many (or few) first offices
+## would shift every county's chance. Check: the mean prediction should sit near the observed rate.
+fe <- fixef(m_cty)$year
+print(round(exp(fe - mean(fe)), 2))                                                              ## LOOK -- year effects relative to average (2025 high?)
+now25[, xb := predict(m_cty, newdata = now25, type = "link") - fe[["2025"]] + mean(fe)]
+now25[, chance_pct := 100 * (1 - exp(-exp(xb)))]
+cat(sprintf("Mean predicted chance %.2f%% vs observed 2013-2025 rate %.2f%%\n", mean(now25$chance_pct, na.rm = TRUE), 100 * mean(X$event)))   ## LOOK -- should be close
 now25[, tier := fcase(pop >= 10815.5 & pop_gr3 >= -0.1065, "A: reachable (11,000+ people, not shrinking)",
                       (pop < 10815.5 & no_car < 7.15 & (miles_nearest >= 20.7 | pop < 7134.5)) |
                       (pop < 10815.5 & no_car >= 7.15 & poverty >= 25.55) |

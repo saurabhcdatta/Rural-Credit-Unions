@@ -67,8 +67,8 @@ p32 <- ggplot() +
   scale_colour_manual(values = c("High-need or far-and-dense county" = C_FOCUS), name = NULL) +
   labs(title = sprintf("%d of %d rural counties with no credit union have a 1%%+ yearly chance of gaining one; %d are under 0.5%%",
                        n_hi, nrow(ch), n_lo),
-       subtitle = "Predicted from the RQ19 county model (population, past office, nearby credit unions, needs), for 2025. Outlined: high-need or far-and-dense.",
-       caption = CAP19("Discrete-time hazard model of first credit union offices in unserved rural counties, 2013-2025 (96 events); year effect for 2025.")) +
+       subtitle = "Predicted from the RQ19 county model (population, past office, nearby credit unions, needs), in a typical year. Outlined: high-need or far-and-dense.",
+       caption = CAP19("Discrete-time hazard model of first credit union offices in unserved rural counties, 2013-2025 (96 events); average year effect, conditions at end-2024.")) +
   TH + guides(fill = guide_legend(nrow = 2, title.position = "top", override.aes = list(colour = "grey70")),
               colour = guide_legend(override.aes = list(fill = NA, linewidth = 0.8)))
 sv(p32, "map32_first_office_chance")
