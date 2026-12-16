@@ -87,7 +87,7 @@ page_links <- function(url) {                          # every link on a web pag
   ifelse(startsWith(l, "http"), l, paste0("https://www.cdfifund.gov", ifelse(startsWith(l, "/"), "", "/"), l))
 }
 is_xlsx <- function(f) file.exists(f) && identical(readBin(f, "raw", 2L), as.raw(c(0x50, 0x4b)))   # zip magic "PK"
-have <- function(stem) length(list.files(IN17, paste0("^", stem, "\\.(xlsx|xls|csv)$"), ignore.case = TRUE)) > 0
+have <- function(stem) length(list.files(IN17, paste0("^", gsub("_", "[-_ ]", stem), "\\.(xlsx|xls|csv)$"), ignore.case = TRUE)) > 0
 
 ## (1) list of certified CDFIs (monthly Excel file)
 CERT_PAGE <- "https://www.cdfifund.gov/programs-training/certification/cdfi/"
@@ -207,7 +207,7 @@ print(data.table(file = list.files(IN17), kb = round(file.size(list.files(IN17, 
 
 ## ---- 17.1  read the support files ----------------------------------------------------------
 read_any <- function(stem) {
-  f <- list.files(IN17, paste0("^", stem, "\\.(xlsx|xls|csv)$"), full.names = TRUE, ignore.case = TRUE)[1]
+  f <- list.files(IN17, paste0("^", gsub("_", "[-_ ]", stem), "\\.(xlsx|xls|csv)$"), full.names = TRUE, ignore.case = TRUE)[1]   # cdfi_awards or cdfi-awards
   if (is.na(f)) { cat("  not found:", stem, "-- skipped\n"); return(NULL) }
   x <- if (grepl("\\.xlsx?$", f, ignore.case = TRUE)) {
     ## some files (the certified CDFI list) have title rows above the header: find the header row,
@@ -419,7 +419,8 @@ pre <- rbindlist(lapply(seq_along(Y17), function(i) { m <- es_lid[[i]]; if (is.n
   ct <- coeftable(m); pr <- grep("year::-[2-9]", rownames(ct), value = TRUE)
   if (!length(pr)) return(NULL)
   w <- wald(m, keep = "^year::-([2-9]|1[0-9])$", print = FALSE)
-  data.table(outcome = Y17[i], pre_periods = length(pr), wald_p = signif(w$p, 2)) }))
+  wp <- if (is.list(w)) w$p else unname(w["p"])                 # fixest returns a named vector when print = FALSE
+  data.table(outcome = Y17[i], pre_periods = length(pr), wald_p = signif(wp, 2)) }))
 print(pre)                                                                                       ## LOOK -- p > 0.10 = no pre-trend
 
 ## dose: by size of the first award relative to assets (NCUA grants are small; ECIP is large)
