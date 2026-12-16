@@ -353,7 +353,7 @@ QL <- max(cr$qidx)
 now <- cr[qidx == QL, .(cu_number, fips, rural, assets_tot, lid)]
 now[, `:=`(cdfi_cert = as.integer(cu_number %in% cert_cu), supported = as.integer(cu_number %in% first_sup$cu_number))]
 tgt <- now[, .(credit_unions = .N, rural_pct = round(100 * mean(rural), 1), lid_pct = round(100 * mean(lid), 1),
-               median_assets_m = round(median(assets_tot) / 1e6, 1)), by = .(group = fcase(supported == 1L, "Received an award since 2010",
+               median_assets_m = round(median(assets_tot) / 1e6, 1)), by = .(group = fcase(supported == 1L, "Received an award (1996-2025)",
                                                                                          cdfi_cert == 1L, "CDFI-certified, no award matched",
                                                                                          default = "Neither"))]
 print(tgt)                                                                                       ## LOOK -- is the rural share higher or lower than 'Neither'?
@@ -515,3 +515,22 @@ if (!is.null(app))  fwrite(app,  file.path(OUT17, "rq17_applicants.csv"))
 if (!is.null(st17)) fwrite(st17, file.path(OUT17, "rq17_startups.csv"))
 if (!is.null(rc17)) fwrite(rc17, file.path(OUT17, "rq17_recovery.csv"))
 cat("RQ17 files written to", OUT17, "\n")
+
+## ---- 17.9  county file for the RQ17 maps (maps 30-31) ----------------------------------------
+## One row per county: how many credit unions have an office there, how many of those are supported
+## (CDFI Fund / ECIP award or CDFI-certified), the focus area, and award dollars to credit unions
+## headquartered there. County counts from public sources only -- safe to share outside the network.
+sup_cu  <- unique(c(first_sup$cu_number, cert_cu))
+off_all <- unique(sites[qidx == QL & !is.na(fips), .(cu_number, fips)])
+cty     <- off_all[, .(cu_any = uniqueN(cu_number), cu_supported = uniqueN(cu_number[cu_number %in% sup_cu])), by = fips]
+hq      <- cr[qidx == QL, .(cu_number, fips)]
+dol_cty <- merge(sup, hq, by = "cu_number")[, .(award_dollars_m = round(sum(amount, na.rm = TRUE) / 1e6, 2),
+                                               cus_awarded = uniqueN(cu_number)), by = fips]
+m17 <- merge(county[, .(fips, state, county_name, rural = rural24)], cty, by = "fips", all.x = TRUE)
+m17 <- merge(m17, gap[, .(fips, focus_area)], by = "fips", all.x = TRUE)
+m17 <- merge(m17, dol_cty, by = "fips", all.x = TRUE)
+for (v in c("cu_any", "cu_supported", "cus_awarded", "award_dollars_m")) set(m17, which(is.na(m17[[v]])), v, 0)
+print(m17[rural == 1L, .(counties = .N, any_office = sum(cu_any > 0), supported_office = sum(cu_supported > 0),
+                         supported_only_cu = sum(cu_any == 1 & cu_supported == 1)), by = focus_area])   ## LOOK -- 97 and 0 as on the slides
+fwrite(m17, file.path(OUT17, "rq17_map_counties.csv"))
+cat("Map file written:", file.path(OUT17, "rq17_map_counties.csv"), "--", nrow(m17), "counties\n")       ## LOOK
