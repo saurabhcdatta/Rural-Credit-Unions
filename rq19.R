@@ -240,3 +240,46 @@ fwrite(rank19, file.path(OUT19, "rq19_ranked_conditions.csv"))
 fwrite(X[, .(fips, year, event, had_before, pop, pop_gr3, miles_nearest, cu_50, big_50, poverty, broadband, focus_area)],
        file.path(OUT19, "rq19_county_years.csv"))                                     # county-level only: safe for maps
 cat("RQ19 files written to", OUT19, "\n")
+
+## ---- 19.10  robustness: county model without population growth (keeps event year 2013) --------
+m_cty2 <- feglm(event ~ z_log_pop + z_miles_nearest + z_cu_50 + z_grow_50 + big_50 + lid_50 + had_before + z_broadband + z_no_car + z_poverty | year,
+                data = X, family = binomial(link = "cloglog"), cluster = ~state)
+print(data.table(term = names(coef(m_cty2)), hr = round(exp(coef(m_cty2)), 2), p = signif(pvalue(m_cty2), 2))[order(p)])   ## LOOK -- same two conditions lead?
+cat("Observations:", nobs(m_cty2), "(vs", nobs(m_cty), "with growth)\n")
+
+## ---- 19.11  files for maps 32-33 --------------------------------------------------------------
+## (a) every rural county with no office at end-2024: predicted chance of a first office in 2025 + tier
+now25 <- copy(X[year == 2025])
+now25[, chance_pct := 100 * predict(m_cty, newdata = now25, type = "response")]
+now25[, tier := fcase(pop >= 10815.5 & pop_gr3 >= -0.1065, "A: reachable (11,000+ people, not shrinking)",
+                      (pop < 10815.5 & no_car < 7.15 & (miles_nearest >= 20.7 | pop < 7134.5)) |
+                      (pop < 10815.5 & no_car >= 7.15 & poverty >= 25.55) |
+                      (pop >= 10815.5 & pop_gr3 < -0.1065 & (poverty < 11.4 | pop >= 23682)), "C: out of the market's reach",
+                      default = "B: in between")]
+print(now25[, .(counties = .N, median_chance_pct = round(median(chance_pct, na.rm = TRUE), 2), people_m = round(sum(pop, na.rm = TRUE) / 1e6, 2),
+                focus_counties = sum(focus_area %in% c("Appalachia", "Other high-need", "Lower Mississippi", "Far and dense", "Georgia", "East Texas"))), by = tier][order(tier)])   ## LOOK -- tiers today
+fwrite(now25[, .(fips, chance_pct = round(chance_pct, 3), tier, pop, miles_nearest, had_before, focus_area)], file.path(OUT19, "rq19_county_chance_2025.csv"))
+
+## (b) every first office by an existing credit union, linked to the entrant's nearest office the year before
+ex <- ent[route == "Existing credit union"]
+steps <- rbindlist(lapply(seq_len(nrow(ex)), function(i) { e <- ex[i]
+  offs <- ye_all[cu_number == e$cu_number & year == e$year - 1L, fips]
+  o <- PAIR[r == e$fips & c %in% offs]
+  if (!nrow(o)) return(data.table(to = e$fips, from = NA_character_, miles = NA_real_, year = e$year))
+  o <- o[which.min(miles)]; data.table(to = e$fips, from = o$c, miles = round(o$miles, 1), year = e$year) }))
+steps <- merge(steps, risk[event == 1L, .(to = fips, year, re_entry = had_before)], by = c("to", "year"), all.x = TRUE)
+print(steps[, .(entries = .N, median_miles = median(miles, na.rm = TRUE), within_30_pct = round(100 * mean(miles <= 30, na.rm = TRUE), 1),
+                within_50_pct = round(100 * mean(miles <= 50, na.rm = TRUE), 1), no_origin = sum(is.na(miles)))])                        ## LOOK -- how far the steps are
+fwrite(steps, file.path(OUT19, "rq19_entry_steps.csv"))
+
+## ---- 19.12  candidate list (INTERNAL -- credit-union level, keep on the NCUA network) -----------
+## For each unserved rural county: rural-headquartered credit unions with growing membership and an
+## office within 30 miles at end-2024 -- the vehicles the prescription points to.
+cand <- merge(PAIR[miles <= 30 & r %in% now25$fips & r != c], ye_all[year == 2024L], by.x = "c", by.y = "fips", allow.cartesian = TRUE)
+cand <- cand[, .(miles = round(min(miles), 1)), by = .(fips = r, cu_number)]
+cand <- merge(cand, cr[qidx == max(qidx), .(cu_number, rural, assets_m = round(assets_tot / 1e6, 1), g_members, lid)], by = "cu_number")
+cand <- merge(cand[rural == 1L & g_members > 0], now25[, .(fips, chance_pct = round(chance_pct, 2), tier, pop)], by = "fips")
+setorder(cand, tier, -chance_pct, miles)
+print(cand[, .(unserved_counties_with_a_candidate = uniqueN(fips), candidate_credit_unions = uniqueN(cu_number)), by = tier][order(tier)])  ## LOOK
+cat("Unserved counties at end-2024:", nrow(now25), "| with at least one candidate within 30 miles:", uniqueN(cand$fips), "\n")       ## LOOK
+fwrite(cand, file.path(OUT19, "rq19_candidate_credit_unions_INTERNAL.csv"))
